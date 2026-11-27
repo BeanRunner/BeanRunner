@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from src.Job_Runner import JobRunner
 from src.server import BeanServer
@@ -107,6 +108,69 @@ class ServiceTests(unittest.TestCase):
                     server_thread.join(timeout=3)
                 server.server_close()
                 runner.shutdown()
+
+    def test_loopback_vs_remote_host_detection(self) -> None:
+        for local_host in ("127.0.0.1", "localhost", "::1"):
+            client = ServiceClient(host=local_host)
+            self.assertFalse(client.is_remote)
+            self.assertEqual(client.host, "127.0.0.1")
+
+        for remote_host in ("192.168.1.50", "10.8.0.2", "bean-server.local"):
+            client = ServiceClient(host=remote_host)
+            self.assertTrue(client.is_remote)
+
+    def test_invalid_host_and_timeout_raise_value_error(self) -> None:
+        for invalid_host in ("", "   ", "192.168.1.1 extra"):
+            with self.assertRaises(ValueError):
+                ServiceClient(host=invalid_host)
+        for invalid_timeout in (0, -2.5, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                ServiceClient(host="192.168.1.50", timeout=invalid_timeout)
+
+    def test_server_rejects_remote_host_without_explicit_opt_in(self) -> None:
+        from src.server import serve
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "--allow-remote"):
+                serve(
+                    Path(temporary_directory),
+                    "0.0.0.0",
+                    43827,
+                    1,
+                    10,
+                )
+
+    def test_remote_client_never_starts_local_daemon_on_connection_error(self) -> None:
+        from unittest.mock import patch
+
+        client = ServiceClient(host="192.0.2.10", port=43827, timeout=0.5)
+        with patch.object(client, "_start_service") as start_mock, patch.object(
+            client, "_exchange", side_effect=ConnectionRefusedError("refused")
+        ):
+            with self.assertRaisesRegex(ServiceError, "operación remota 'ping'"):
+                client.request("ping")
+            start_mock.assert_not_called()
+
+    def test_truncated_response_without_newline_is_rejected(self) -> None:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+
+            def send_truncated() -> None:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.recv(4096)
+                    conn.sendall(b'{"ok":true')
+
+            thread = threading.Thread(target=send_truncated, daemon=True)
+            thread.start()
+            client = ServiceClient(host="127.0.0.1", port=port, timeout=2.0)
+            with self.assertRaisesRegex(ServiceError, "respuesta completa"):
+                client._exchange({"version": "1.0", "operation": "ping"})
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
