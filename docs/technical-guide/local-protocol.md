@@ -50,6 +50,7 @@ operación y una desconexión no detiene trabajos ni el servicio.
 | `jobs` | `status` opcional | Trabajos y tabla legible. |
 | `status` | `job_id` | Metadatos del trabajo. |
 | `output` | `job_id` | `stdout` y `stderr` separados. |
+| `metrics` | `job_id` | Métricas disponibles y métricas no soportadas. |
 | `cancel` | `job_id` | Resultado de la solicitud de cancelación. |
 | `events` | `limit` opcional, máximo 500 | Eventos estructurados recientes. |
 | `stop` | — | Cierre controlado del servicio local. |

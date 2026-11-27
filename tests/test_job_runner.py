@@ -73,6 +73,23 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(job.exit_code, 0)
         self.assertEqual(job.stdout, "runner ok\n")
         self.assertEqual(job.stderr, "")
+        self.assertGreater(job.metrics["duration_seconds"], 0)
+        self.assertTrue(
+            "cpu_time_seconds" in job.metrics
+            or any(
+                item.startswith("cpu_time_seconds")
+                for item in job.unsupported_metrics
+            )
+        )
+        self.assertTrue(
+            "peak_memory_bytes" in job.metrics
+            or any(
+                item.startswith("peak_memory_bytes")
+                for item in job.unsupported_metrics
+            )
+        )
+        if "peak_memory_bytes" in job.metrics:
+            self.assertGreater(job.metrics["peak_memory_bytes"], 0)
         self.assertIsNotNone(job.started_at)
         self.assertIsNotNone(job.finished_at)
         runner.executor.wait_for_jobs([job.id])

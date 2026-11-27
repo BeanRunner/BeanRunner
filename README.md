@@ -110,12 +110,18 @@ bean run jobs             # Ejecuta un programa cuyo nombre es reservado
 bean jobs                 # Lista trabajos persistidos
 bean status <job-id>      # Consulta estado y metadatos
 bean output <job-id>      # Consulta stdout y stderr
+bean metrics <job-id>     # Consulta duración, CPU y memoria disponibles
 bean cancel <job-id>      # Cancela un trabajo
 bean events               # Muestra eventos recientes
 bean health               # Resume la salud del servicio y la cola
 bean doctor               # Diagnostica configuración y conexión al servicio
 bean stop                 # Detiene el servicio local
 ```
+
+`bean metrics <job-id>` muestra duración, tiempo de CPU y memoria residente
+pico cuando el sistema operativo permite medirlos (Linux y Windows). Las
+métricas que no se pudieron medir se indican explícitamente; el muestreo es
+periódico y los valores son estimaciones, no límites ni cuotas del proceso.
 
 ### Ayuda y opciones de la CLI
 

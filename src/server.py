@@ -178,6 +178,17 @@ class BeanServer(socketserver.ThreadingTCPServer):
             if job is None:
                 raise ValueError(f"No se encontró el trabajo {job_id}.")
             return {"ok": True, "stdout": job.stdout, "stderr": job.stderr}
+        if operation == "metrics":
+            job_id = self._required_string(request, "job_id")
+            job = runner.get_job(job_id)
+            if job is None:
+                raise ValueError(f"No se encontró el trabajo {job_id}.")
+            return {
+                "ok": True,
+                "job_id": job.id,
+                "metrics": job.metrics,
+                "unsupported_metrics": job.unsupported_metrics,
+            }
         if operation == "cancel":
             job_id = self._required_string(request, "job_id")
             success, message = runner.cancel_job(job_id)

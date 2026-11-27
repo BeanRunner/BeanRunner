@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 
 from .models import Job, JobStatus
+from .process_metrics import ProcessMetricsSampler
 
 
 logger = logging.getLogger("JobExecutor")
@@ -191,6 +192,9 @@ class JobExecutor:
         on_complete: CompletionCallback | None,
     ) -> None:
         """Espera al hijo, recoge su salida y actualiza el estado del trabajo."""
+        metrics_sampler = ProcessMetricsSampler(process.pid)
+        metrics_sampler.start()
+        started_monotonic = time.monotonic()
         try:
             # communicate espera el fin y recoge ambas salidas para evitar mezclarlas.
             stdout, stderr = process.communicate()
@@ -210,6 +214,12 @@ class JobExecutor:
                 job.transition_to(JobStatus.FAILED)
             logger.exception("Falló la recolección del resultado del trabajo %s", job.id)
         finally:
+            metrics, unsupported = metrics_sampler.finish()
+            job.metrics = {
+                **metrics,
+                "duration_seconds": max(0.0, time.monotonic() - started_monotonic),
+            }
+            job.unsupported_metrics = unsupported
             if process.poll() is None:
                 process.kill()
                 process.wait()

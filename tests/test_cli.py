@@ -87,6 +87,24 @@ class CliTests(unittest.TestCase):
         self.assertEqual(client.requests, [("health", {})])
         self.assertEqual(errors.getvalue(), "")
 
+    def test_metrics_command_displays_supported_and_unsupported_values(self) -> None:
+        response = {
+            "job_id": "job-1",
+            "metrics": {"duration_seconds": 1.5, "peak_memory_bytes": 2048},
+            "unsupported_metrics": ["disk_io_bytes"],
+            "ok": True,
+        }
+        client = FakeClient(response)
+
+        result, output, errors = self.run_cli(["metrics", "job-1"], client)
+
+        self.assertEqual(result, 0)
+        self.assertIn("duration_seconds: 1.5", output.getvalue())
+        self.assertIn("peak_memory_bytes: 2048", output.getvalue())
+        self.assertIn("disk_io_bytes", output.getvalue())
+        self.assertEqual(client.requests, [("metrics", {"job_id": "job-1"})])
+        self.assertEqual(errors.getvalue(), "")
+
     def test_global_flags_do_not_remove_program_arguments(self) -> None:
         client = FakeClient({"job": {"id": "job-1", "status": "QUEUED"}})
         result, output, _ = self.run_cli(

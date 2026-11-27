@@ -52,6 +52,10 @@ class ServiceTests(unittest.TestCase):
                     output["stdout"],
                     f"{temporary_directory}\nnetwork-ready\n",
                 )
+                metrics = client.request("metrics", job_id=job_id)
+                self.assertEqual(metrics["job_id"], job_id)
+                self.assertGreater(metrics["metrics"]["duration_seconds"], 0)
+                self.assertIsInstance(metrics["unsupported_metrics"], list)
                 self.assertEqual(client.request("jobs")["jobs"][0]["id"], job_id)
                 with self.assertRaises(ServiceError):
                     client.request("cancel", job_id="missing-job")

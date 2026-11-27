@@ -23,6 +23,12 @@ class JobStoreTests(unittest.TestCase):
             job.transition_to(JobStatus.RUNNING)
             job.stdout = "standard output\n"
             job.stderr = "standard error\n"
+            job.metrics = {
+                "duration_seconds": 1.25,
+                "cpu_time_seconds": 0.75,
+                "peak_memory_bytes": 2048,
+            }
+            job.unsupported_metrics = ["io_bytes"]
             job.exit_code = 0
             job.transition_to(JobStatus.SUCCEEDED)
             store.save(job)
@@ -32,6 +38,8 @@ class JobStoreTests(unittest.TestCase):
             self.assertEqual(restored.to_dict(), job.to_dict())
             self.assertEqual(restored.stdout, job.stdout)
             self.assertEqual(restored.stderr, job.stderr)
+            self.assertEqual(restored.metrics, job.metrics)
+            self.assertEqual(restored.unsupported_metrics, job.unsupported_metrics)
             job_dir = Path(temporary_directory) / "jobs" / job.id
             self.assertTrue((job_dir / "metadata.json").is_file())
             self.assertFalse((job_dir / "stdout.log").exists())

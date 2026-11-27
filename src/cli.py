@@ -22,6 +22,7 @@ COMMANDS = (
     "list",
     "status",
     "output",
+    "metrics",
     "cancel",
     "events",
     "stop",
@@ -45,6 +46,7 @@ Comandos:
   jobs [estado]         Lista trabajos; estado es opcional.
   status <job-id>       Consulta metadatos de un trabajo.
   output <job-id>       Muestra stdout y stderr guardados.
+  metrics <job-id>      Muestra recursos medidos y métricas no soportadas.
   cancel <job-id>       Solicita cancelar un trabajo.
   events [limite]       Muestra eventos recientes (por defecto 50).
   doctor                Diagnostica configuración, almacenamiento y servicio.
@@ -79,6 +81,7 @@ COMMAND_HELP = {
     "list": "Uso: bean list [estado]\nEs alias de `bean jobs [estado]`.",
     "status": "Uso: bean status <job-id>\nMuestra estado, PID, timestamps y código de salida.",
     "output": "Uso: bean output <job-id>\nMuestra por separado la salida stdout y stderr guardada.",
+    "metrics": "Uso: bean metrics <job-id>\nMuestra recursos medidos y métricas no soportadas.",
     "cancel": "Uso: bean cancel <job-id>\nCancela un trabajo en cola o solicita terminar el proceso activo.",
     "events": "Uso: bean events [limite]\nMuestra hasta 500 eventos recientes; por defecto, 50.",
     "stop": "Uso: bean stop\nDetiene el servicio sin borrar el historial.",
@@ -315,6 +318,33 @@ def _run_command(
             data = {"stdout": response["stdout"], "stderr": response["stderr"]}
             human = f"STDOUT:\n{data['stdout']}STDERR:\n{data['stderr']}"
             _success(data if json_output else human, output, quiet, json_output)
+            return 0
+        if action == "metrics":
+            if len(arguments) != 2:
+                return _usage("bean metrics <job-id>", error_output)
+            response = client.request("metrics", job_id=arguments[1])
+            data = {
+                "job_id": response["job_id"],
+                "metrics": response["metrics"],
+                "unsupported_metrics": response["unsupported_metrics"],
+            }
+            if json_output:
+                _success(data, output, quiet, json_output)
+            else:
+                lines = [f"Métricas del trabajo {data['job_id']}:"]
+                if data["metrics"]:
+                    lines.extend(
+                        f"  {name}: {value}"
+                        for name, value in data["metrics"].items()
+                    )
+                else:
+                    lines.append("  Aún no hay métricas disponibles.")
+                if data["unsupported_metrics"]:
+                    lines.append("  No disponibles:")
+                    lines.extend(
+                        f"    {name}" for name in data["unsupported_metrics"]
+                    )
+                _success("\n".join(lines), output, quiet, json_output)
             return 0
         if action == "cancel":
             if len(arguments) != 2:
