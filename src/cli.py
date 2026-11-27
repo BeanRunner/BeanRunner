@@ -1,6 +1,7 @@
 """Command-line interface exposed as the globally installed `bean` command."""
 
 import json
+import math
 import os
 import shlex
 import sys
@@ -159,8 +160,8 @@ def _parse_global_options(
                 timeout_value = float(raw_value)
             except ValueError:
                 return options, "--timeout debe ser un número positivo."
-            if timeout_value <= 0:
-                return options, "--timeout debe ser mayor a 0."
+            if not math.isfinite(timeout_value) or timeout_value <= 0:
+                return options, "--timeout debe ser un número finito mayor a 0."
             options["timeout"] = timeout_value
     return options, None
 
@@ -205,12 +206,18 @@ def _run_command(
         _write(HELP, output)
         return 0
     if arguments[0] in {"--interactive", "interactive"}:
-        def interactive_factory() -> ServiceClient:
+        def interactive_factory(**overrides: Any) -> ServiceClient:
             return _build_client(
                 client_factory,
-                host=host,
-                port=port,
-                timeout=timeout,
+                host=overrides["host"]
+                if overrides.get("host") is not None
+                else host,
+                port=overrides["port"]
+                if overrides.get("port") is not None
+                else port,
+                timeout=overrides["timeout"]
+                if overrides.get("timeout") is not None
+                else timeout,
             )
 
         return _interactive(

@@ -208,6 +208,42 @@ class CliTests(unittest.TestCase):
         self.assertIn("Servicio remoto disponible en 192.168.1.50:44000", output.getvalue())
         self.assertEqual(errors.getvalue(), "")
 
+    def test_interactive_factory_accepts_remote_command_overrides(self) -> None:
+        created = []
+
+        def factory(**kwargs):
+            client = FakeClient({"ok": True})
+            created.append(kwargs)
+            return client
+
+        def inspect_factory(*, client_factory, **_kwargs):
+            client_factory(host="10.8.0.2", port=44000, timeout=4.0)
+            return 0
+
+        with patch("src.cli._interactive", side_effect=inspect_factory):
+            result = cli.main(
+                ["--host", "192.168.1.50", "--interactive"],
+                output_stream=io.StringIO(),
+                error_stream=io.StringIO(),
+                client_factory=factory,
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            created,
+            [{"host": "10.8.0.2", "port": 44000, "timeout": 4.0}],
+        )
+
+    def test_non_finite_timeout_is_rejected(self) -> None:
+        for value in ("nan", "inf", "-inf"):
+            result, output, errors = self.run_cli(
+                ["--timeout", value, "ping"],
+                FakeClient(),
+            )
+            self.assertEqual(result, 2)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("número finito", errors.getvalue())
+
     def test_remote_submit_omits_local_cwd(self) -> None:
         client = FakeClient({"job": {"id": "job-r1", "status": "QUEUED"}})
         client.host = "192.168.1.50"

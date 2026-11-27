@@ -13,7 +13,7 @@ from typing import Any
 from .Job_Runner import JobRunner
 from .events import EventLog
 from .models import JobStatus
-from .service import DEFAULT_HOST, DEFAULT_PORT, MAX_REQUEST_SIZE
+from .service import DEFAULT_HOST, DEFAULT_PORT, MAX_REQUEST_SIZE, is_local_host
 
 
 class BeanRequestHandler(socketserver.StreamRequestHandler):
@@ -152,7 +152,7 @@ class BeanServer(socketserver.ThreadingTCPServer):
             if runner.event_log is not None:
                 runner.event_log.record("service_stop")
             threading.Thread(target=self._stop, daemon=True).start()
-            return {"ok": True, "message": "Servicio local detenido."}
+            return {"ok": True, "message": "Servicio detenido."}
         raise ValueError(f"Operación desconocida: {operation}")
 
     @staticmethod
@@ -168,9 +168,19 @@ class BeanServer(socketserver.ThreadingTCPServer):
             self.shutdown()
 
 
-def serve(data_dir: Path, host: str, port: int, max_concurrency: int, max_queue_size: int) -> None:
-    if host != "127.0.0.1":
-        raise ValueError("El servicio solo puede escuchar en loopback por ahora.")
+def serve(
+    data_dir: Path,
+    host: str,
+    port: int,
+    max_concurrency: int,
+    max_queue_size: int,
+    allow_remote: bool = False,
+) -> None:
+    if not is_local_host(host) and not allow_remote:
+        raise ValueError(
+            "El acceso remoto está deshabilitado; inicia el servicio con "
+            "--allow-remote dentro de una red de confianza."
+        )
     server = BeanServer((host, port), None)
     runner: JobRunner | None = None
     try:
@@ -193,6 +203,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--max-concurrency", type=int, default=3)
     parser.add_argument("--max-queue-size", type=int, default=100)
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="permite escuchar fuera de loopback; úsalo solo en redes de confianza",
+    )
     arguments = parser.parse_args(argv)
     log_path = arguments.data_dir / "daemon.log"
     arguments.data_dir.mkdir(parents=True, exist_ok=True)
@@ -203,7 +218,14 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     try:
-        serve(arguments.data_dir, arguments.host, arguments.port, arguments.max_concurrency, arguments.max_queue_size)
+        serve(
+            arguments.data_dir,
+            arguments.host,
+            arguments.port,
+            arguments.max_concurrency,
+            arguments.max_queue_size,
+            arguments.allow_remote,
+        )
     except (OSError, ValueError, RuntimeError) as error:
         logging.exception("No se pudo iniciar el servicio")
         print(f"BeanRunner: no se pudo iniciar el servicio: {error}")
