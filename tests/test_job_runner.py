@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -138,6 +139,34 @@ class JobRunnerTests(unittest.TestCase):
         self.assertIsNotNone(process.returncode)
         self.assertTrue(process.stdout.closed)
         self.assertTrue(process.stderr.closed)
+
+    def test_concurrent_cancellation_requests_leave_one_terminal_state(self) -> None:
+        runner = JobRunner()
+        job = runner.submit_job(
+            [sys.executable, "-c", "import time; time.sleep(30)"]
+        )
+        barrier = threading.Barrier(3)
+        results = []
+
+        def cancel_job() -> None:
+            barrier.wait()
+            results.append(runner.cancel_job(job.id))
+
+        threads = [threading.Thread(target=cancel_job) for _ in range(2)]
+        try:
+            for thread in threads:
+                thread.start()
+            barrier.wait()
+            for thread in threads:
+                thread.join(timeout=3)
+            runner.executor.wait_for_jobs([job.id], timeout=3)
+
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(isinstance(result[0], bool) for result in results))
+            self.assertEqual(job.status, JobStatus.CANCELED)
+            self.assertTrue(job.is_terminal)
+        finally:
+            runner.shutdown()
 
     def test_cancellation_escalates_to_kill_after_grace_period(self) -> None:
         executor = JobExecutor()

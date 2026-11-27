@@ -245,6 +245,56 @@ class ServiceTests(unittest.TestCase):
                 client.request("ping")
             start_mock.assert_not_called()
 
+    def test_server_rejects_incompatible_protocol_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            client = ServiceClient(
+                temporary_directory,
+                host="127.0.0.1",
+                port=server.server_address[1],
+            )
+            try:
+                with self.assertRaisesRegex(ServiceError, "Versión de protocolo"):
+                    client._exchange({"version": "0.9", "operation": "ping"})
+                events = runner.event_log.recent()
+                self.assertEqual(events[-1]["event"], "request_rejected")
+                self.assertIn("Versión de protocolo", events[-1]["details"]["error"])
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
+
+    def test_fragmented_request_and_sequential_requests_are_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            client = ServiceClient(
+                temporary_directory,
+                host="127.0.0.1",
+                port=server.server_address[1],
+            )
+            try:
+                with socket.create_connection(server.server_address, timeout=2) as conn:
+                    conn.sendall(b'{"version":"1.0",')
+                    time.sleep(0.02)
+                    conn.sendall(b'"operation":"ping"}\n')
+                    with conn.makefile("rb") as stream:
+                        fragmented_response = json.loads(stream.readline())
+                self.assertTrue(fragmented_response["ok"])
+                self.assertTrue(client.request("ping")["ok"])
+                self.assertEqual(client.request("health")["status"], "healthy")
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
+
     def test_truncated_response_without_newline_is_rejected(self) -> None:
         import socket
 

@@ -31,6 +31,8 @@ para el resto. El cliente remoto no inicia automáticamente un servicio.
 
 ## Delimitación y respuestas
 
+La versión actual es `1.0` y cada solicitud debe incluir `"version":"1.0"`;
+las versiones desconocidas o ausentes se rechazan explícitamente y se registran.
 Cada conexión lleva una solicitud JSON terminada por `\n`, seguida de una
 respuesta JSON terminada por `\n`. Se permite que TCP fragmente o agrupe
 lecturas: el cliente escribe con `sendall` y el servicio lee hasta el

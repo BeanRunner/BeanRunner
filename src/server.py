@@ -17,7 +17,13 @@ from typing import Any
 from .Job_Runner import JobRunner
 from .events import EventLog
 from .models import JobStatus
-from .service import DEFAULT_HOST, DEFAULT_PORT, MAX_REQUEST_SIZE, is_local_host
+from .service import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    MAX_REQUEST_SIZE,
+    PROTOCOL_VERSION,
+    is_local_host,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -117,6 +123,10 @@ class BeanServer(socketserver.ThreadingTCPServer):
 
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         runner = self.job_runner
+        if request.get("version") != PROTOCOL_VERSION:
+            raise ValueError(
+                f"Versión de protocolo incompatible; se requiere {PROTOCOL_VERSION}."
+            )
         operation = request.get("operation")
         if not isinstance(operation, str):
             raise ValueError("Falta el campo operation.")

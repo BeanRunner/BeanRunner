@@ -248,8 +248,8 @@ código para revisión y trazabilidad.
 - [ADR-003](docs/decisions/ADR-003.md): persistencia y recuperación implementadas.
 - [Modelo de estados](docs/technical-guide/state-model.md): ciclo de vida
   implementado y funciones futuras distinguidas.
-- [Matriz de trazabilidad del Hito 1](verif/traceability-matrix.md): relación
-  entre los requisitos, casos de prueba, implementación y evidencia.
+- [Matriz de trazabilidad](verif/traceability-matrix.md): relación de RF-01 a
+  RF-30 y RNF-01 a RNF-34 con diseño, implementación, pruebas y excepciones.
 
 ## Equipo
 
@@ -262,7 +262,7 @@ código para revisión y trazabilidad.
 
 ## Estado de entrega
 
-El prototipo y sus pruebas automatizadas se han verificado en Windows con
-Python 3.14.3 y en Ubuntu sobre WSL2 con Python 3.14.4. Consulta los reportes
-en [`verif/results/`](verif/results/) para conocer los comandos, resultados y
-alcance de cada ejecución.
+Los reportes históricos de Hito 1 incluyen Windows con Python 3.14.3 y Ubuntu
+sobre WSL2 con Python 3.14.4. La verificación de los cambios actuales debe
+consultarse por separado en [`verif/results/`](verif/results/); no se atribuye
+a Linux evidencia ejecutada solo en Windows.
