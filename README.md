@@ -234,8 +234,12 @@ docs/ai-usage/               Registro del apoyo de herramientas de IA
 verif/test-cases/            Casos de prueba funcionales
 verif/scripts/               Verificación automatizada
 verif/results/               Reportes de ejecución
-project-management/          Material de gestión del proyecto
+project-management/          Control de cambios e incidentes
 ```
+
+Los registros de [cambios e impacto](project-management/change-control.md) y
+[incidentes](project-management/incident-register.md) se mantienen junto al
+código para revisión y trazabilidad.
 
 ## Arquitectura y trazabilidad
 
