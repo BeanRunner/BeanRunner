@@ -8,11 +8,11 @@ from pathlib import Path
 from src.Job_Runner import JobRunner
 from src.events import EventLog
 from src.models import Job, JobStatus
-from src.storage import JobStore
+from src.storage import JobStore, StorageError
 
 
 class JobStoreTests(unittest.TestCase):
-    def test_round_trip_persists_metadata_and_separate_output_files(self) -> None:
+    def test_round_trip_persists_metadata_and_consolidated_output_log(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = JobStore(temporary_directory)
             job = Job(
@@ -34,8 +34,81 @@ class JobStoreTests(unittest.TestCase):
             self.assertEqual(restored.stderr, job.stderr)
             job_dir = Path(temporary_directory) / "jobs" / job.id
             self.assertTrue((job_dir / "metadata.json").is_file())
-            self.assertTrue((job_dir / "stdout.log").is_file())
-            self.assertTrue((job_dir / "stderr.log").is_file())
+            self.assertFalse((job_dir / "stdout.log").exists())
+            self.assertFalse((job_dir / "stderr.log").exists())
+
+            output_records = [
+                json.loads(line)
+                for line in (Path(temporary_directory) / "outputs.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            self.assertEqual(
+                output_records,
+                [
+                    {
+                        "schema_version": 1,
+                        "job_id": job.id,
+                        "stdout": job.stdout,
+                        "stderr": job.stderr,
+                    }
+                ],
+            )
+
+    def test_consolidated_output_log_preserves_each_job_and_stream(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            first = Job(command=["first"])
+            first.stdout = "first stdout\n"
+            first.stderr = "first stderr\n"
+            second = Job(command=["second"])
+            second.stdout = "second stdout\n"
+            second.stderr = "second stderr\n"
+            store.save(first)
+            store.save(second)
+
+            restored = store.load()
+
+            self.assertEqual(restored[first.id].stdout, first.stdout)
+            self.assertEqual(restored[first.id].stderr, first.stderr)
+            self.assertEqual(restored[second.id].stdout, second.stdout)
+            self.assertEqual(restored[second.id].stderr, second.stderr)
+            self.assertFalse(
+                list((Path(temporary_directory) / "jobs").glob("*/stdout.log"))
+            )
+            self.assertFalse(
+                list((Path(temporary_directory) / "jobs").glob("*/stderr.log"))
+            )
+
+    def test_load_migrates_legacy_output_files_on_next_save(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            job = Job(command=["legacy"])
+            job_dir = Path(temporary_directory) / "jobs" / job.id
+            job_dir.mkdir(parents=True)
+            metadata = {"schema_version": 1, **job.to_dict()}
+            (job_dir / "metadata.json").write_text(
+                json.dumps(metadata), encoding="utf-8"
+            )
+            (job_dir / "stdout.log").write_text("legacy stdout\n", encoding="utf-8")
+            (job_dir / "stderr.log").write_text("legacy stderr\n", encoding="utf-8")
+
+            restored = store.load()[job.id]
+            store.save(restored)
+
+            reloaded = store.load()[job.id]
+            self.assertEqual(reloaded.stdout, "legacy stdout\n")
+            self.assertEqual(reloaded.stderr, "legacy stderr\n")
+            self.assertFalse((job_dir / "stdout.log").exists())
+            self.assertFalse((job_dir / "stderr.log").exists())
+
+    def test_corrupt_output_log_fails_explicitly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            store.output_log_path.write_text("{broken\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(StorageError, "Registro de salida inválido"):
+                store.load()
 
     def test_restart_marks_unfinished_work_failed_with_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

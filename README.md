@@ -205,7 +205,10 @@ prueba están en [`verif/test-cases/`](verif/test-cases/); el reporte de la
 verificación actual se guarda en [`verif/results/`](verif/results/).
 
 La suite incluye pruebas para persistencia, salida separada, recuperación de
-trabajos interrumpidos, idempotencia concurrente y protocolo local.
+trabajos interrumpidos, idempotencia concurrente y protocolo local. Las salidas
+de todos los trabajos se guardan en un único `outputs.jsonl`; cada registro
+contiene `job_id`, `stdout` y `stderr`, por lo que conserva la procedencia y el
+canal sin mezclar ambos flujos.
 
 ## Estructura
 
@@ -225,7 +228,7 @@ project-management/          Material de gestión del proyecto
 
 - [ADR-001](docs/decisions/ADR-001.md): lenguaje y plataforma.
 - [ADR-002](docs/decisions/ADR-002.md): aislamiento de procesos y concurrencia.
-- [ADR-003](docs/decisions/ADR-003.md): estrategia futura de persistencia; todavía no implementada.
+- [ADR-003](docs/decisions/ADR-003.md): persistencia y recuperación implementadas.
 - [Modelo de estados](docs/technical-guide/state-model.md): ciclo de vida
   implementado y funciones futuras distinguidas.
 - [Matriz de trazabilidad del Hito 1](verif/traceability-matrix.md): relación
