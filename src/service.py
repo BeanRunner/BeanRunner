@@ -1,5 +1,6 @@
-"""Loopback client and automatic lifecycle management for the local service."""
+"""TCP JSON-lines client for local and remote BeanRunner services."""
 
+import ipaddress
 import json
 import os
 import socket
@@ -13,11 +14,26 @@ from uuid import uuid4
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 43827
+DEFAULT_CONNECT_TIMEOUT = 2.0
+DEFAULT_READ_TIMEOUT = 10.0
 MAX_REQUEST_SIZE = 1024 * 1024
+MAX_RESPONSE_SIZE = 16 * 1024 * 1024
+PROTOCOL_VERSION = "1.0"
 
 
 class ServiceError(RuntimeError):
-    """Raised when the local BeanRunner service cannot serve a request."""
+    """Raised when the BeanRunner service cannot serve a request."""
+
+
+def is_local_host(host: str) -> bool:
+    """Return True when host points to the local loopback interface."""
+    normalized = host.strip().lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 def default_data_dir() -> Path:
@@ -38,22 +54,27 @@ def default_data_dir() -> Path:
 
 
 class ServiceClient:
-    """Sends one JSON-lines request per TCP connection to the loopback daemon."""
+    """Sends one JSON-lines request per TCP connection to a local or remote daemon."""
 
     def __init__(
         self,
         data_dir: str | os.PathLike[str] | None = None,
         host: str | None = None,
         port: int | None = None,
+        timeout: float | None = None,
     ) -> None:
         self.data_dir = (
             Path(data_dir).expanduser().resolve()
             if data_dir
             else default_data_dir()
         )
-        self.host = host or os.environ.get("BEANRUNNER_HOST", DEFAULT_HOST)
-        if self.host != DEFAULT_HOST:
-            raise ValueError("El servicio solo permite conexiones locales por ahora.")
+        raw_host = host if host is not None else os.environ.get("BEANRUNNER_HOST", DEFAULT_HOST)
+        cleaned_host = raw_host.strip()
+        if not cleaned_host or any(character.isspace() for character in cleaned_host):
+            raise ValueError("El host no puede estar vacío ni contener espacios.")
+        self.host = cleaned_host
+        self.is_remote = not is_local_host(self.host)
+
         if port is None:
             try:
                 port = int(os.environ.get("BEANRUNNER_PORT", DEFAULT_PORT))
@@ -63,10 +84,38 @@ class ServiceClient:
             raise ValueError("El puerto debe estar entre 1 y 65535.")
         self.port = port
 
+        if timeout is None:
+            raw_timeout = os.environ.get("BEANRUNNER_TIMEOUT")
+            if raw_timeout is not None:
+                try:
+                    timeout = float(raw_timeout)
+                except ValueError as error:
+                    raise ValueError("BEANRUNNER_TIMEOUT debe ser un número válido.") from error
+            else:
+                timeout = DEFAULT_READ_TIMEOUT
+        if timeout <= 0:
+            raise ValueError("El timeout debe ser mayor a 0 segundos.")
+        self.timeout = float(timeout)
+        self.connect_timeout = min(self.timeout, DEFAULT_CONNECT_TIMEOUT)
+
     def request(self, operation: str, **payload: Any) -> dict[str, Any]:
-        request = {"operation": operation, **payload}
+        request = {
+            "version": PROTOCOL_VERSION,
+            "operation": operation,
+            **payload,
+        }
         if operation == "submit":
             request.setdefault("request_id", str(uuid4()))
+
+        if self.is_remote:
+            try:
+                return self._exchange(request)
+            except OSError as error:
+                raise ServiceError(
+                    f"Error en operación remota '{operation}' hacia {self.host}:{self.port}: {error}. "
+                    "Verifica que el servicio remoto esté activo, la dirección sea correcta y tu red esté autorizada."
+                ) from error
+
         self._ensure_running()
         try:
             return self._exchange(request)
@@ -78,8 +127,10 @@ class ServiceClient:
             return self._exchange(request)
 
     def _ensure_running(self) -> None:
+        if self.is_remote:
+            return
         try:
-            self._exchange({"operation": "ping"})
+            self._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
             return
         except (OSError, ServiceError):
             self._start_service()
@@ -88,7 +139,7 @@ class ServiceClient:
         last_error: OSError | ServiceError | None = None
         while time.monotonic() < deadline:
             try:
-                self._exchange({"operation": "ping"})
+                self._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
                 return
             except (OSError, ServiceError) as error:
                 last_error = error
@@ -114,7 +165,7 @@ class ServiceClient:
             "--max-concurrency",
             os.environ.get("BEANRUNNER_CONCURRENCY", "3"),
             "--max-queue-size",
-            os.environ.get("BEANRUNNER_QUEUE_SIZE", "100")
+            os.environ.get("BEANRUNNER_QUEUE_SIZE", "100"),
         ]
         try:
             with log_path.open("ab") as log_stream:
@@ -143,14 +194,20 @@ class ServiceClient:
             raise ServiceError("La solicitud excede el tamaño máximo permitido.")
         with socket.create_connection(
             (self.host, self.port),
-            timeout=2.0,
+            timeout=self.connect_timeout,
         ) as connection:
-            connection.settimeout(10.0)
+            connection.settimeout(self.timeout)
             connection.sendall(encoded)
             with connection.makefile("rb") as stream:
-                response_line = stream.readline()
+                response_line = stream.readline(MAX_RESPONSE_SIZE + 1)
         if not response_line:
             raise ServiceError("El servicio cerró la conexión sin responder.")
+        if len(response_line) > MAX_RESPONSE_SIZE:
+            raise ServiceError("La respuesta del servicio excede el tamaño máximo permitido.")
+        if not response_line.endswith(b"\n"):
+            raise ServiceError(
+                "La conexión se interrumpió antes de recibir una respuesta completa del servicio."
+            )
         try:
             response = json.loads(response_line.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
