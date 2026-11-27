@@ -22,6 +22,12 @@ MAX_RESPONSE_SIZE = 16 * 1024 * 1024
 PROTOCOL_VERSION = "1.0"
 
 
+def validate_auth_token(token: str) -> str:
+    if len(token) < 32 or not token.isascii():
+        raise ValueError("BEANRUNNER_AUTH_TOKEN debe tener al menos 32 caracteres ASCII.")
+    return token
+
+
 class ServiceError(RuntimeError):
     """Raised when the BeanRunner service cannot serve a request."""
 
@@ -63,6 +69,7 @@ class ServiceClient:
         host: str | None = None,
         port: int | None = None,
         timeout: float | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.data_dir = (
             Path(data_dir).expanduser().resolve()
@@ -75,7 +82,12 @@ class ServiceClient:
             raise ValueError("El host no puede estar vacío ni contener espacios.")
         self.is_remote = not is_local_host(cleaned_host)
         self.host = cleaned_host if self.is_remote else DEFAULT_HOST
-
+        if auth_token == "":
+            raise ValueError("auth_token no puede estar vacío.")
+        token = auth_token or os.environ.get("BEANRUNNER_AUTH_TOKEN")
+        if token == "":
+            token = None
+        self.auth_token = validate_auth_token(token) if token else None
         if port is None:
             try:
                 port = int(os.environ.get("BEANRUNNER_PORT", DEFAULT_PORT))
@@ -133,7 +145,9 @@ class ServiceClient:
         try:
             self._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
             return
-        except (OSError, ServiceError):
+        except ServiceError:
+            raise
+        except OSError:
             self._start_service()
 
         deadline = time.monotonic() + 8.0
@@ -142,9 +156,11 @@ class ServiceClient:
             try:
                 self._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
                 return
-            except (OSError, ServiceError) as error:
+            except OSError as error:
                 last_error = error
                 time.sleep(0.05)
+            except ServiceError:
+                raise
         raise ServiceError(
             "No se pudo iniciar o conectar con el servicio local. "
             f"Revisa {self.data_dir / 'daemon.log'}."
@@ -160,13 +176,15 @@ class ServiceClient:
             "--data-dir",
             str(self.data_dir),
             "--host",
-            self.host,
+            DEFAULT_HOST if self.host.lower() == "localhost" else self.host,
             "--port",
             str(self.port),
             "--max-concurrency",
             os.environ.get("BEANRUNNER_CONCURRENCY", "3"),
             "--max-queue-size",
             os.environ.get("BEANRUNNER_QUEUE_SIZE", "100"),
+            "--max-client-connections",
+            os.environ.get("BEANRUNNER_MAX_CLIENTS", "32"),
         ]
         try:
             with log_path.open("ab") as log_stream:
@@ -176,6 +194,10 @@ class ServiceClient:
                     "stderr": log_stream,
                     "close_fds": True,
                 }
+                if self.auth_token is not None:
+                    child_environment = os.environ.copy()
+                    child_environment["BEANRUNNER_AUTH_TOKEN"] = self.auth_token
+                    options["env"] = child_environment
                 if os.name == "nt":
                     options["creationflags"] = (
                         subprocess.DETACHED_PROCESS
@@ -188,6 +210,8 @@ class ServiceClient:
             raise ServiceError(f"No se pudo iniciar BeanRunner: {error}") from error
 
     def _exchange(self, request: dict[str, Any]) -> dict[str, Any]:
+        if self.auth_token is not None:
+            request = {**request, "auth_token": self.auth_token}
         encoded = (
             json.dumps(request, ensure_ascii=False, separators=(",", ":")) + "\n"
         ).encode("utf-8")

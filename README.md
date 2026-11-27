@@ -12,8 +12,10 @@ consultar/listar trabajos, cancelarlos y recuperar su código de salida y
 `stdout`/`stderr`. Una entrada inválida se informa sin cerrar la sesión.
 
 Tanto la CLI interactiva como el comando global `bean` persisten los metadatos
-de los trabajos. `bean` usa un servicio local que se inicia automáticamente y
-solo escucha en loopback. No se incluye operación remota todavía.
+de los trabajos. `bean` usa un servicio que se inicia automáticamente para
+loopback. También puede conectarse a un servicio remoto sobre una VPN privada
+con autenticación opcional mediante token; los detalles están en la guía del
+[protocolo local](docs/technical-guide/local-protocol.md).
 
 ## Requisitos
 
@@ -96,13 +98,17 @@ bean --help
 Durante el desarrollo, usa `~/.venvs/beanrunner/bin/python -m pip install -e .`
 para que la instalación editable apunte al checkout actual.
 
-El comando `bean` inicia el servicio local automáticamente la primera vez y
-se conecta a él en invocaciones posteriores. El servicio escucha únicamente en
-loopback (`127.0.0.1`); la CLI y el servicio intercambian mensajes JSON
-delimitados por línea, listos para extenderse cuando se implemente la red
-privada. El protocolo local se describe en
-[`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md).
-No se expone el servicio remoto en esta etapa.
+El comando `bean` inicia automáticamente el servicio local la primera vez y se
+conecta a él en invocaciones posteriores. Por defecto, el servicio escucha en
+loopback (`127.0.0.1`). Para acceso remoto, configúralo explícitamente en una
+interfaz de VPN privada y habilítalo con `--allow-remote`. El token
+`BEANRUNNER_AUTH_TOKEN` es opcional, pero recomendado; si se configura en el
+servidor, también debe configurarse en el cliente. El servicio limita
+conexiones simultáneas y rechaza las que excedan el máximo configurado. La VPN
+y BeanRunner deben restringirse a dispositivos de confianza: los comandos se
+ejecutan en el equipo servidor. Consulta
+[`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md)
+para los pasos y variables.
 
 ```text
 bean sleep 10             # Envia el programa sleep como trabajo
@@ -148,9 +154,16 @@ coincida con un comando administrativo. El estado se guarda fuera del
 repositorio:
 `%LOCALAPPDATA%\BeanRunner` en Windows, `~/.local/state/beanrunner` en Linux,
 o la ruta indicada por `BEANRUNNER_DATA_DIR`.
-El puerto local predeterminado es `43827`; puede cambiarse con
-`BEANRUNNER_PORT`. La dirección permanece limitada a `127.0.0.1` hasta que se
-implemente y proteja el acceso remoto.
+El puerto predeterminado es `43827`; puede cambiarse con `BEANRUNNER_PORT`.
+`BEANRUNNER_HOST` selecciona la dirección del servicio para la CLI, y `--host`
+selecciona la interfaz donde escucha el servidor. El acceso remoto está
+deshabilitado por defecto y requiere `--allow-remote`; úsalo únicamente por
+una VPN privada, limita el puerto con el firewall a esa red y prefiere enlazar
+el servicio a la IPv4 privada de la VPN. Configura en ambos equipos un
+`BEANRUNNER_AUTH_TOKEN` aleatorio de al menos 32 caracteres ASCII para exigir
+autenticación; nunca lo guardes en el repositorio. Un cliente configurado para
+un host remoto no inicia automáticamente un daemon en esa computadora: el
+servidor debe arrancarse allí explícitamente.
 
 Cada invocación genera una clave de solicitud única. La misma clave repetida
 por un reintento de transporte devuelve el mismo trabajo; dos invocaciones
