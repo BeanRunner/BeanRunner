@@ -1,8 +1,26 @@
-# Protocolo del servicio local
+# Protocolo TCP del servicio
 
-El comando instalado `bean` es un cliente del servicio local persistente. El
-cliente y el servicio se comunican por TCP en `127.0.0.1`; el puerto
-predeterminado es `43827` y puede configurarse con `BEANRUNNER_PORT`.
+El comando instalado `bean` es un cliente del servicio persistente. De forma
+predeterminada, el cliente y el servicio se comunican por TCP en `127.0.0.1`;
+el puerto es `43827` y puede configurarse con `BEANRUNNER_PORT`.
+
+Para conectar un cliente a otro equipo se pueden usar `--host`, `--port` y
+`--timeout`, por ejemplo:
+
+```text
+bean --host 192.168.1.50 --port 43827 ping
+bean --host 192.168.1.50 jobs
+```
+
+En el equipo servidor, el acceso remoto es opcional y debe habilitarse de forma
+explícita:
+
+```text
+python -m src.server --data-dir <directorio> --host 0.0.0.0 --allow-remote
+```
+
+Sin `--allow-remote`, el servidor solo acepta direcciones loopback. En modo
+remoto el cliente no intenta iniciar ni detener automáticamente otro servicio.
 
 ## Delimitación y respuestas
 
@@ -35,9 +53,8 @@ trabajos separados.
 
 ## Límite de seguridad actual
 
-El servidor rechaza direcciones distintas de `127.0.0.1`. El protocolo no
-incluye autenticación ni una lista de redes permitidas, por lo que no debe
-exponerse a la LAN, VPN ni Internet. Antes de habilitar acceso remoto se deben
-definir y verificar autorización de clientes, redes permitidas y límites de
-directorios de trabajo; la semántica de las operaciones locales debe
-conservarse.
+El protocolo no incluye autenticación, cifrado ni una lista de redes permitidas.
+`--allow-remote` permite ejecutar comandos, cancelar trabajos, consultar su
+salida y detener el servicio desde cualquier cliente que alcance el puerto.
+Por ello debe usarse únicamente en una LAN o VPN de confianza, con restricciones
+del firewall, y nunca debe exponerse directamente a Internet.

@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from src.Job_Runner import JobRunner
 from src.server import BeanServer
@@ -112,6 +113,7 @@ class ServiceTests(unittest.TestCase):
         for local_host in ("127.0.0.1", "localhost", "::1"):
             client = ServiceClient(host=local_host)
             self.assertFalse(client.is_remote)
+            self.assertEqual(client.host, "127.0.0.1")
 
         for remote_host in ("192.168.1.50", "10.8.0.2", "bean-server.local"):
             client = ServiceClient(host=remote_host)
@@ -121,9 +123,22 @@ class ServiceTests(unittest.TestCase):
         for invalid_host in ("", "   ", "192.168.1.1 extra"):
             with self.assertRaises(ValueError):
                 ServiceClient(host=invalid_host)
-        for invalid_timeout in (0, -2.5):
+        for invalid_timeout in (0, -2.5, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 ServiceClient(host="192.168.1.50", timeout=invalid_timeout)
+
+    def test_server_rejects_remote_host_without_explicit_opt_in(self) -> None:
+        from src.server import serve
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "--allow-remote"):
+                serve(
+                    Path(temporary_directory),
+                    "0.0.0.0",
+                    43827,
+                    1,
+                    10,
+                )
 
     def test_remote_client_never_starts_local_daemon_on_connection_error(self) -> None:
         from unittest.mock import patch

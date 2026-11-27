@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import math
 import os
 import socket
 import subprocess
@@ -72,8 +73,8 @@ class ServiceClient:
         cleaned_host = raw_host.strip()
         if not cleaned_host or any(character.isspace() for character in cleaned_host):
             raise ValueError("El host no puede estar vacío ni contener espacios.")
-        self.host = cleaned_host
-        self.is_remote = not is_local_host(self.host)
+        self.is_remote = not is_local_host(cleaned_host)
+        self.host = cleaned_host if self.is_remote else DEFAULT_HOST
 
         if port is None:
             try:
@@ -93,8 +94,8 @@ class ServiceClient:
                     raise ValueError("BEANRUNNER_TIMEOUT debe ser un número válido.") from error
             else:
                 timeout = DEFAULT_READ_TIMEOUT
-        if timeout <= 0:
-            raise ValueError("El timeout debe ser mayor a 0 segundos.")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("El timeout debe ser un número finito mayor a 0 segundos.")
         self.timeout = float(timeout)
         self.connect_timeout = min(self.timeout, DEFAULT_CONNECT_TIMEOUT)
 
