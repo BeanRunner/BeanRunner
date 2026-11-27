@@ -17,6 +17,7 @@ from .service import PROTOCOL_VERSION, ServiceClient, ServiceError, default_data
 COMMANDS = (
     "help",
     "ping",
+    "health",
     "jobs",
     "list",
     "status",
@@ -40,6 +41,7 @@ Comandos:
   <programa> [args...]  Envia un programa como trabajo.
   run <programa> [...]  Ejecuta aunque el nombre coincida con un comando bean.
   ping                  Verifica conectividad con el servicio local o remoto.
+  health                Resume salud del servicio y trabajos activos.
   jobs [estado]         Lista trabajos; estado es opcional.
   status <job-id>       Consulta metadatos de un trabajo.
   output <job-id>       Muestra stdout y stderr guardados.
@@ -70,6 +72,7 @@ En modo interactivo también están disponibles `history`, `exit` y `quit`.
 
 COMMAND_HELP = {
     "ping": "Uso: bean [--host <ip>] [--port <puerto>] ping\nVerifica que el servicio local o remoto esté accesible.",
+    "health": "Uso: bean [--host <ip>] [--port <puerto>] health\nResume salud del servicio y trabajos activos.",
     "jobs": "Uso: bean jobs [estado]\nEstados: "
     + ", ".join(STATUSES)
     + "\nEjemplo: bean jobs RUNNING",
@@ -272,6 +275,12 @@ def _run_command(
                 quiet,
                 json_output,
             )
+            return 0
+        if action == "health":
+            if len(arguments) != 1:
+                return _usage("bean health", error_output)
+            response = client.request("health")
+            _success(response, output, quiet, json_output)
             return 0
         if action in {"jobs", "list"}:
             if len(arguments) > 2:

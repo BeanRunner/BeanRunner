@@ -55,6 +55,12 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(client.request("jobs")["jobs"][0]["id"], job_id)
                 with self.assertRaises(ServiceError):
                     client.request("cancel", job_id="missing-job")
+                health = client.request("health")
+                self.assertEqual(health["status"], "healthy")
+                self.assertGreaterEqual(health["uptime_seconds"], 0)
+                self.assertEqual(health["jobs"]["running"], 0)
+                self.assertEqual(health["jobs"]["queued"], 0)
+                self.assertGreaterEqual(health["recent_error_count"], 1)
                 events = client.request("events")["events"]
                 self.assertTrue(
                     any(
@@ -131,7 +137,7 @@ class ServiceTests(unittest.TestCase):
         from src.server import serve
 
         with tempfile.TemporaryDirectory() as temporary_directory:
-            with self.assertRaisesRegex(ValueError, "--allow-remote"):
+            with self.assertRaisesRegex(ValueError, "--allow-network"):
                 serve(
                     Path(temporary_directory),
                     "0.0.0.0",
@@ -139,6 +145,37 @@ class ServiceTests(unittest.TestCase):
                     1,
                     10,
                 )
+
+    def test_remote_server_requires_and_enforces_explicit_network_allowlist(self) -> None:
+        from src.server import BeanServer, serve
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "Red autorizada inválida"):
+                BeanServer(("127.0.0.1", 0), None, ("not-a-network",))
+            with self.assertRaisesRegex(ValueError, "--allow-network"):
+                serve(
+                    Path(temporary_directory),
+                    "0.0.0.0",
+                    43827,
+                    1,
+                    10,
+                )
+
+        server = BeanServer(
+            ("127.0.0.1", 0),
+            None,
+            ("192.168.10.0/24", "10.8.0.4/32", "fd00::/8"),
+        )
+        try:
+            self.assertTrue(server.is_peer_allowed("127.0.0.1"))
+            self.assertTrue(server.is_peer_allowed("192.168.10.27"))
+            self.assertTrue(server.is_peer_allowed("10.8.0.4"))
+            self.assertTrue(server.is_peer_allowed("fd00::1234"))
+            self.assertFalse(server.is_peer_allowed("192.168.11.27"))
+            self.assertFalse(server.is_peer_allowed("198.51.100.8"))
+            self.assertFalse(server.is_peer_allowed("not-an-ip"))
+        finally:
+            server.server_close()
 
     def test_remote_client_never_starts_local_daemon_on_connection_error(self) -> None:
         from unittest.mock import patch

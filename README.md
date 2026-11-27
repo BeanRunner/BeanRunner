@@ -97,12 +97,12 @@ Durante el desarrollo, usa `~/.venvs/beanrunner/bin/python -m pip install -e .`
 para que la instalación editable apunte al checkout actual.
 
 El comando `bean` inicia el servicio local automáticamente la primera vez y
-se conecta a él en invocaciones posteriores. El servicio escucha únicamente en
-loopback (`127.0.0.1`); la CLI y el servicio intercambian mensajes JSON
-delimitados por línea, listos para extenderse cuando se implemente la red
-privada. El protocolo local se describe en
+se conecta a él en invocaciones posteriores. El servicio local escucha en
+loopback (`127.0.0.1`). Para acceso remoto, inicia el servidor explícitamente
+con `--host` y una o varias redes/IP autorizadas mediante `--allow-network`;
+las IP fuera de la lista se rechazan. El protocolo JSON Lines y sus límites se
+describen en
 [`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md).
-No se expone el servicio remoto en esta etapa.
 
 ```text
 bean sleep 10             # Envia el programa sleep como trabajo
@@ -112,6 +112,7 @@ bean status <job-id>      # Consulta estado y metadatos
 bean output <job-id>      # Consulta stdout y stderr
 bean cancel <job-id>      # Cancela un trabajo
 bean events               # Muestra eventos recientes
+bean health               # Resume la salud del servicio y la cola
 bean doctor               # Diagnostica configuración y conexión al servicio
 bean stop                 # Detiene el servicio local
 ```
@@ -149,8 +150,10 @@ repositorio:
 `%LOCALAPPDATA%\BeanRunner` en Windows, `~/.local/state/beanrunner` en Linux,
 o la ruta indicada por `BEANRUNNER_DATA_DIR`.
 El puerto local predeterminado es `43827`; puede cambiarse con
-`BEANRUNNER_PORT`. La dirección permanece limitada a `127.0.0.1` hasta que se
-implemente y proteja el acceso remoto.
+`BEANRUNNER_PORT`. El acceso remoto requiere la lista `--allow-network` de
+direcciones/CIDR autorizadas. El protocolo todavía no cifra ni autentica;
+limita esas redes a una LAN/VPN de confianza y protege el puerto con el
+firewall.
 
 Cada invocación genera una clave de solicitud única. La misma clave repetida
 por un reintento de transporte devuelve el mismo trabajo; dos invocaciones

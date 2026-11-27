@@ -70,6 +70,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), client.response["jobs"])
         self.assertEqual(errors.getvalue(), "")
 
+    def test_health_command_returns_service_summary(self) -> None:
+        response = {
+            "status": "healthy",
+            "uptime_seconds": 2.5,
+            "jobs": {"running": 1, "queued": 2, "total": 5},
+            "recent_error_count": 0,
+            "ok": True,
+        }
+        client = FakeClient(response)
+
+        result, output, errors = self.run_cli(["--json", "health"], client)
+
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output.getvalue()), response)
+        self.assertEqual(client.requests, [("health", {})])
+        self.assertEqual(errors.getvalue(), "")
+
     def test_global_flags_do_not_remove_program_arguments(self) -> None:
         client = FakeClient({"job": {"id": "job-1", "status": "QUEUED"}})
         result, output, _ = self.run_cli(
