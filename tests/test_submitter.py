@@ -1,4 +1,4 @@
-import uuid
+import re
 import unittest
 
 from src.models import JobStatus
@@ -16,7 +16,7 @@ class JobSubmitterTests(unittest.TestCase):
         self.assertEqual(job.command, ["python3", "-c", "print('hi')"])
         self.assertEqual(job.status, JobStatus.QUEUED)
         self.assertEqual(self.jobs[job.id], job)
-        self.assertEqual(str(uuid.UUID(job.id)), job.id)
+        self.assertRegex(job.id, re.compile(r"^[0-9a-f]{8}$"))
         self.assertIsNotNone(job.to_dict()["created_at"])
 
     def test_submit_accepts_argument_list_and_generates_unique_ids(self) -> None:

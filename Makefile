@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: all check run test clean re
+.PHONY: all check run test verify clean re
 
 all: check
 
@@ -13,6 +13,10 @@ run:
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) verif/scripts/verify_hito1.py
+	$(PYTHON) verif/scripts/verify_hito3.py
+
+verify:
+	$(PYTHON) verif/scripts/verify_hito3.py
 
 clean:
 	$(PYTHON) -c "import pathlib, shutil; roots = ('src', 'tests', 'verif/scripts'); [shutil.rmtree(path) for root in roots for path in pathlib.Path(root).rglob('__pycache__') if path.is_dir()]"

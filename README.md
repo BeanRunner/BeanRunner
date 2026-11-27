@@ -200,6 +200,7 @@ python3 -m src.main --demo
 ```bash
 python3 -m unittest discover -s tests -v
 python3 verif/scripts/verify_hito1.py
+python3 verif/scripts/verify_hito3.py
 ```
 
 Con `make` también se puede ejecutar:
@@ -210,8 +211,11 @@ make test
 ```
 
 `make test` ejecuta la suite unitaria y el script end-to-end. Los casos de
-prueba están en [`verif/test-cases/`](verif/test-cases/); el reporte de la
-verificación actual se guarda en [`verif/results/`](verif/results/).
+prueba y los criterios están en [`verif/verification-plan.md`](verif/verification-plan.md)
+y [`verif/test-cases/`](verif/test-cases/). El script `verify_hito3.py`
+reporta PASS/FAIL por escenario y devuelve un código de salida no cero si
+alguna verificación falla. Los reportes de corridas registradas se guardan en
+[`verif/results/`](verif/results/).
 
 La suite incluye pruebas para persistencia, salida separada, recuperación de
 trabajos interrumpidos, idempotencia concurrente y protocolo local. Las salidas
