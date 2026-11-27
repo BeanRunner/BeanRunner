@@ -20,6 +20,9 @@ from .models import JobStatus
 from .service import DEFAULT_HOST, DEFAULT_PORT, MAX_REQUEST_SIZE, is_local_host
 
 
+logger = logging.getLogger(__name__)
+
+
 class BeanRequestHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         if not self.bean_server.is_peer_allowed(self.client_address[0]):
@@ -73,8 +76,15 @@ class BeanRequestHandler(socketserver.StreamRequestHandler):
         encoded = (
             json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n"
         ).encode("utf-8")
-        self.wfile.write(encoded)
-        self.wfile.flush()
+        try:
+            self.wfile.write(encoded)
+            self.wfile.flush()
+        except OSError as error:
+            logger.info(
+                "Cliente %s se desconectó antes de recibir la respuesta: %s",
+                self.client_address[0],
+                error,
+            )
 
 
 class BeanServer(socketserver.ThreadingTCPServer):

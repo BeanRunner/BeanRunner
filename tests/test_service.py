@@ -1,4 +1,6 @@
 import sys
+import json
+import socket
 import tempfile
 import threading
 import time
@@ -11,6 +13,57 @@ from src.service import ServiceClient, ServiceError
 
 
 class ServiceTests(unittest.TestCase):
+    def test_disconnect_after_submit_does_not_interrupt_job_or_server(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            request_id = "client-disconnect-test"
+            request = {
+                "version": "1.0",
+                "operation": "submit",
+                "request_id": request_id,
+                "command": [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(0.1); print('still-running')",
+                ],
+            }
+            try:
+                with socket.create_connection(server.server_address, timeout=2) as conn:
+                    conn.sendall(
+                        (json.dumps(request, separators=(",", ":")) + "\n").encode()
+                    )
+
+                deadline = time.monotonic() + 5
+                job = None
+                while time.monotonic() < deadline:
+                    jobs = runner.list_jobs()
+                    job = next(
+                        (item for item in jobs if item.request_id == request_id),
+                        None,
+                    )
+                    if job is not None and job.is_terminal:
+                        break
+                    time.sleep(0.01)
+
+                self.assertIsNotNone(job)
+                self.assertEqual(job.status.value, "SUCCEEDED")
+                self.assertEqual(job.stdout, "still-running\n")
+                self.assertTrue(
+                    ServiceClient(
+                        temporary_directory,
+                        host="127.0.0.1",
+                        port=server.server_address[1],
+                    ).request("ping")["ok"]
+                )
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
+
     def test_json_lines_client_uses_persistent_runner(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             runner = JobRunner(
