@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "beanrunner"
-version = "0.2.0"
-description = "Local job runner with persistent state and a global bean command"
+version = "1.0.0"
+description = "Networked and local job runner with persistent state and the bean CLI"
 readme = "README.md"
 requires-python = ">=3.10"
 
