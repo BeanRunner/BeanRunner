@@ -3,6 +3,8 @@ import signal
 import socket
 import subprocess
 import sys
+import json
+import socket
 import tempfile
 import threading
 import time
@@ -14,11 +16,62 @@ from unittest.mock import patch
 from src.Job_Runner import JobRunner
 from src.events import EventLog
 from src.server import BeanServer, _install_signal_handlers
-from src.service import ServiceClient, ServiceError
+from src.service import PROTOCOL_VERSION, ServiceClient, ServiceError
 from src.storage import JobStore
 
 
 class ServiceTests(unittest.TestCase):
+    def test_disconnect_after_submit_does_not_interrupt_job_or_server(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            request_id = "client-disconnect-test"
+            request = {
+                "version": "1.0",
+                "operation": "submit",
+                "request_id": request_id,
+                "command": [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(0.1); print('still-running')",
+                ],
+            }
+            try:
+                with socket.create_connection(server.server_address, timeout=2) as conn:
+                    conn.sendall(
+                        (json.dumps(request, separators=(",", ":")) + "\n").encode()
+                    )
+
+                deadline = time.monotonic() + 5
+                job = None
+                while time.monotonic() < deadline:
+                    jobs = runner.list_jobs()
+                    job = next(
+                        (item for item in jobs if item.request_id == request_id),
+                        None,
+                    )
+                    if job is not None and job.is_terminal:
+                        break
+                    time.sleep(0.01)
+
+                self.assertIsNotNone(job)
+                self.assertEqual(job.status.value, "SUCCEEDED")
+                self.assertEqual(job.stdout, "still-running\n")
+                self.assertTrue(
+                    ServiceClient(
+                        temporary_directory,
+                        host="127.0.0.1",
+                        port=server.server_address[1],
+                    ).request("ping")["ok"]
+                )
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
+
     def test_json_lines_client_uses_persistent_runner(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             runner = JobRunner(
@@ -60,9 +113,19 @@ class ServiceTests(unittest.TestCase):
                     output["stdout"],
                     f"{temporary_directory}\nnetwork-ready\n",
                 )
+                metrics = client.request("metrics", job_id=job_id)
+                self.assertEqual(metrics["job_id"], job_id)
+                self.assertGreater(metrics["metrics"]["duration_seconds"], 0)
+                self.assertIsInstance(metrics["unsupported_metrics"], list)
                 self.assertEqual(client.request("jobs")["jobs"][0]["id"], job_id)
                 with self.assertRaises(ServiceError):
                     client.request("cancel", job_id="missing-job")
+                health = client.request("health")
+                self.assertEqual(health["status"], "healthy")
+                self.assertGreaterEqual(health["uptime_seconds"], 0)
+                self.assertEqual(health["jobs"]["running"], 0)
+                self.assertEqual(health["jobs"]["queued"], 0)
+                self.assertGreaterEqual(health["recent_error_count"], 1)
                 events = client.request("events")["events"]
                 self.assertTrue(
                     any(
@@ -139,7 +202,7 @@ class ServiceTests(unittest.TestCase):
         from src.server import serve
 
         with tempfile.TemporaryDirectory() as temporary_directory:
-            with self.assertRaisesRegex(ValueError, "--allow-remote"):
+            with self.assertRaisesRegex(ValueError, "--allow-network"):
                 serve(
                     Path(temporary_directory),
                     "0.0.0.0",
@@ -147,6 +210,37 @@ class ServiceTests(unittest.TestCase):
                     1,
                     10,
                 )
+
+    def test_remote_server_requires_and_enforces_explicit_network_allowlist(self) -> None:
+        from src.server import BeanServer, serve
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with self.assertRaisesRegex(ValueError, "Red autorizada inválida"):
+                BeanServer(("127.0.0.1", 0), None, ("not-a-network",))
+            with self.assertRaisesRegex(ValueError, "--allow-network"):
+                serve(
+                    Path(temporary_directory),
+                    "0.0.0.0",
+                    43827,
+                    1,
+                    10,
+                )
+
+        server = BeanServer(
+            ("127.0.0.1", 0),
+            None,
+            ("192.168.10.0/24", "10.8.0.4/32", "fd00::/8"),
+        )
+        try:
+            self.assertTrue(server.is_peer_allowed("127.0.0.1"))
+            self.assertTrue(server.is_peer_allowed("192.168.10.27"))
+            self.assertTrue(server.is_peer_allowed("10.8.0.4"))
+            self.assertTrue(server.is_peer_allowed("fd00::1234"))
+            self.assertFalse(server.is_peer_allowed("192.168.11.27"))
+            self.assertFalse(server.is_peer_allowed("198.51.100.8"))
+            self.assertFalse(server.is_peer_allowed("not-an-ip"))
+        finally:
+            server.server_close()
 
     def test_remote_client_never_starts_local_daemon_on_connection_error(self) -> None:
         client = ServiceClient(host="192.0.2.10", port=43827, timeout=0.5)
@@ -156,6 +250,56 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(ServiceError, "operación remota 'ping'"):
                 client.request("ping")
             start_mock.assert_not_called()
+
+    def test_server_rejects_incompatible_protocol_versions(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            client = ServiceClient(
+                temporary_directory,
+                host="127.0.0.1",
+                port=server.server_address[1],
+            )
+            try:
+                with self.assertRaisesRegex(ServiceError, "Versión de protocolo"):
+                    client._exchange({"version": "0.9", "operation": "ping"})
+                events = runner.event_log.recent()
+                self.assertEqual(events[-1]["event"], "request_rejected")
+                self.assertIn("Versión de protocolo", events[-1]["details"]["error"])
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
+
+    def test_fragmented_request_and_sequential_requests_are_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            server = BeanServer(("127.0.0.1", 0), runner)
+            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            server_thread.start()
+            client = ServiceClient(
+                temporary_directory,
+                host="127.0.0.1",
+                port=server.server_address[1],
+            )
+            try:
+                with socket.create_connection(server.server_address, timeout=2) as conn:
+                    conn.sendall(b'{"version":"1.0",')
+                    time.sleep(0.02)
+                    conn.sendall(b'"operation":"ping"}\n')
+                    with conn.makefile("rb") as stream:
+                        fragmented_response = json.loads(stream.readline())
+                self.assertTrue(fragmented_response["ok"])
+                self.assertTrue(client.request("ping")["ok"])
+                self.assertEqual(client.request("health")["status"], "healthy")
+            finally:
+                server.shutdown()
+                server_thread.join(timeout=3)
+                server.server_close()
+                runner.shutdown()
 
     def test_truncated_response_without_newline_is_rejected(self) -> None:
         import socket
@@ -182,7 +326,7 @@ class ServiceTests(unittest.TestCase):
         from src.server import serve
 
         with tempfile.TemporaryDirectory() as temporary_directory:
-            with self.assertRaisesRegex(ValueError, "--allow-remote"):
+            with self.assertRaisesRegex(ValueError, "--allow-network"):
                 serve(
                     Path(temporary_directory),
                     "10.0.0.10",
@@ -342,7 +486,7 @@ class ServiceTests(unittest.TestCase):
                 port=server.server_address[1],
             )
             with self.assertRaisesRegex(ServiceError, "límite de conexiones"):
-                client._exchange({"operation": "ping"})
+                client._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
         finally:
             idle_connection.close()
             server.request_shutdown("test")
@@ -417,7 +561,7 @@ class ServiceTests(unittest.TestCase):
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
                     try:
-                        client._exchange({"operation": "ping"})
+                        client._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
                         break
                     except (OSError, ServiceError):
                         if process.poll() is not None:

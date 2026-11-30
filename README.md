@@ -98,14 +98,15 @@ bean --help
 Durante el desarrollo, usa `~/.venvs/beanrunner/bin/python -m pip install -e .`
 para que la instalación editable apunte al checkout actual.
 
-El comando `bean` inicia automáticamente el servicio local la primera vez y se
-conecta a él en invocaciones posteriores. Por defecto, el servicio escucha en
-loopback (`127.0.0.1`). Para acceso remoto, configúralo explícitamente en una
-interfaz de VPN privada y habilítalo con `--allow-remote`. El token
-`BEANRUNNER_AUTH_TOKEN` es opcional, pero recomendado; si se configura en el
-servidor, también debe configurarse en el cliente. El servicio limita
-conexiones simultáneas y rechaza las que excedan el máximo configurado. La VPN
-y BeanRunner deben restringirse a dispositivos de confianza: los comandos se
+El comando `bean` inicia el servicio local automáticamente la primera vez y
+se conecta a él en invocaciones posteriores. El servicio local escucha en
+loopback (`127.0.0.1`). Para acceso remoto, inicia el servidor explícitamente
+con `--host` apuntando a una interfaz privada y una o varias redes/IP
+autorizadas mediante `--allow-network`; las IP fuera de la lista se rechazan.
+El token `BEANRUNNER_AUTH_TOKEN` es opcional, pero recomendado; si se configura
+en el servidor, también debe configurarse en los clientes. El servicio limita
+las conexiones simultáneas y rechaza las que excedan el máximo. La VPN y
+BeanRunner deben restringirse a dispositivos de confianza: los comandos se
 ejecutan en el equipo servidor. Consulta
 [`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md)
 para los pasos y variables.
@@ -116,12 +117,18 @@ bean run jobs             # Ejecuta un programa cuyo nombre es reservado
 bean jobs                 # Lista trabajos persistidos
 bean status <job-id>      # Consulta estado y metadatos
 bean output <job-id>      # Consulta stdout y stderr
+bean metrics <job-id>     # Consulta duración, CPU y memoria disponibles
 bean cancel <job-id>      # Cancela un trabajo
 bean events               # Muestra eventos recientes
+bean health               # Resume la salud del servicio y la cola
 bean doctor               # Diagnostica configuración y conexión al servicio
 bean stop                 # Detiene el servicio local
 ```
 
+`bean metrics <job-id>` muestra duración, tiempo de CPU y memoria residente
+pico cuando el sistema operativo permite medirlos (Linux y Windows). Las
+métricas que no se pudieron medir se indican explícitamente; el muestreo es
+periódico y los valores son estimaciones, no límites ni cuotas del proceso.
 `bean jobs` muestra los trabajos del más viejo al más reciente e incluye la
 columna `EJECUTOR` con el nombre del equipo que inició cada proceso. Los
 trabajos que aún no comenzaron y los registros antiguos sin ese dato muestran
@@ -159,12 +166,14 @@ coincida con un comando administrativo. El estado se guarda fuera del
 repositorio:
 `%LOCALAPPDATA%\BeanRunner` en Windows, `~/.local/state/beanrunner` en Linux,
 o la ruta indicada por `BEANRUNNER_DATA_DIR`.
-El puerto predeterminado es `43827`; puede cambiarse con `BEANRUNNER_PORT`.
+El puerto local predeterminado es `43827`; puede cambiarse con
+`BEANRUNNER_PORT`.
 `BEANRUNNER_HOST` selecciona la dirección del servicio para la CLI, y `--host`
 selecciona la interfaz donde escucha el servidor. El acceso remoto está
-deshabilitado por defecto y requiere `--allow-remote`; úsalo únicamente por
-una VPN privada, limita el puerto con el firewall a esa red y prefiere enlazar
-el servicio a la IPv4 privada de la VPN. Configura en ambos equipos un
+deshabilitado por defecto y requiere una allowlist `--allow-network`; úsalo
+únicamente por una VPN privada, limita el puerto con el firewall a esa red y
+prefiere enlazar el servicio a la IPv4 privada de la VPN. El protocolo no cifra
+el tráfico. Configura en ambos equipos un
 `BEANRUNNER_AUTH_TOKEN` aleatorio de al menos 32 caracteres ASCII para exigir
 autenticación; nunca lo guardes en el repositorio. Un cliente configurado para
 un host remoto no inicia automáticamente un daemon en esa computadora: el
@@ -209,6 +218,7 @@ python3 -m src.main --demo
 ```bash
 python3 -m unittest discover -s tests -v
 python3 verif/scripts/verify_hito1.py
+python3 verif/scripts/verify_hito3.py
 ```
 
 Con `make` también se puede ejecutar:
@@ -219,11 +229,17 @@ make test
 ```
 
 `make test` ejecuta la suite unitaria y el script end-to-end. Los casos de
-prueba están en [`verif/test-cases/`](verif/test-cases/); el reporte de la
-verificación actual se guarda en [`verif/results/`](verif/results/).
+prueba y los criterios están en [`verif/verification-plan.md`](verif/verification-plan.md)
+y [`verif/test-cases/`](verif/test-cases/). El script `verify_hito3.py`
+reporta PASS/FAIL por escenario y devuelve un código de salida no cero si
+alguna verificación falla. Los reportes de corridas registradas se guardan en
+[`verif/results/`](verif/results/).
 
 La suite incluye pruebas para persistencia, salida separada, recuperación de
-trabajos interrumpidos, idempotencia concurrente y protocolo local.
+trabajos interrumpidos, idempotencia concurrente y protocolo local. Las salidas
+de todos los trabajos se guardan en un único `outputs.jsonl`; cada registro
+contiene `job_id`, `stdout` y `stderr`, por lo que conserva la procedencia y el
+canal sin mezclar ambos flujos.
 
 ## Estructura
 
@@ -236,18 +252,22 @@ docs/ai-usage/               Registro del apoyo de herramientas de IA
 verif/test-cases/            Casos de prueba funcionales
 verif/scripts/               Verificación automatizada
 verif/results/               Reportes de ejecución
-project-management/          Material de gestión del proyecto
+project-management/          Control de cambios e incidentes
 ```
+
+Los registros de [cambios e impacto](project-management/change-control.md) y
+[incidentes](project-management/incident-register.md) se mantienen junto al
+código para revisión y trazabilidad.
 
 ## Arquitectura y trazabilidad
 
 - [ADR-001](docs/decisions/ADR-001.md): lenguaje y plataforma.
 - [ADR-002](docs/decisions/ADR-002.md): aislamiento de procesos y concurrencia.
-- [ADR-003](docs/decisions/ADR-003.md): estrategia futura de persistencia; todavía no implementada.
+- [ADR-003](docs/decisions/ADR-003.md): persistencia y recuperación implementadas.
 - [Modelo de estados](docs/technical-guide/state-model.md): ciclo de vida
   implementado y funciones futuras distinguidas.
-- [Matriz de trazabilidad del Hito 1](verif/traceability-matrix.md): relación
-  entre los requisitos, casos de prueba, implementación y evidencia.
+- [Matriz de trazabilidad](verif/traceability-matrix.md): relación de RF-01 a
+  RF-30 y RNF-01 a RNF-34 con diseño, implementación, pruebas y excepciones.
 
 ## Equipo
 
@@ -260,7 +280,7 @@ project-management/          Material de gestión del proyecto
 
 ## Estado de entrega
 
-El prototipo y sus pruebas automatizadas se han verificado en Windows con
-Python 3.14.3 y en Ubuntu sobre WSL2 con Python 3.14.4. Consulta los reportes
-en [`verif/results/`](verif/results/) para conocer los comandos, resultados y
-alcance de cada ejecución.
+Los reportes históricos de Hito 1 incluyen Windows con Python 3.14.3 y Ubuntu
+sobre WSL2 con Python 3.14.4. La verificación de los cambios actuales debe
+consultarse por separado en [`verif/results/`](verif/results/); no se atribuye
+a Linux evidencia ejecutada solo en Windows.

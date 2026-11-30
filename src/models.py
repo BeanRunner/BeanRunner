@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import math
 from typing import Any
 from uuid import uuid4
 
@@ -71,6 +72,8 @@ class Job:
     request_id: str | None = None
     # Working directory belongs to the submitted command, not the daemon process.
     cwd: str | None = None
+    metrics: dict[str, int | float] = field(default_factory=dict)
+    unsupported_metrics: list[str] = field(default_factory=list)
     execution_host: str | None = None
 
     @property
@@ -105,6 +108,8 @@ class Job:
             "cancel_requested": self.cancel_requested,
             "request_id": self.request_id,
             "cwd": self.cwd,
+            "metrics": dict(self.metrics),
+            "unsupported_metrics": list(self.unsupported_metrics),
             "execution_host": self.execution_host,
         }
         if include_output:
@@ -144,6 +149,8 @@ class Job:
         cancel_requested = data.get("cancel_requested", False)
         request_id = data.get("request_id")
         cwd = data.get("cwd")
+        metrics = data.get("metrics", {})
+        unsupported_metrics = data.get("unsupported_metrics", [])
         execution_host = data.get("execution_host")
         if error_message is not None and not isinstance(error_message, str):
             raise ValueError("error_message debe ser texto o null")
@@ -153,6 +160,18 @@ class Job:
             raise ValueError("request_id debe ser texto o null")
         if cwd is not None and not isinstance(cwd, str):
             raise ValueError("cwd debe ser texto o null")
+        if not isinstance(metrics, dict) or any(
+            not isinstance(name, str)
+            or not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+            for name, value in metrics.items()
+        ):
+            raise ValueError("metrics debe contener valores numéricos finitos")
+        if not isinstance(unsupported_metrics, list) or not all(
+            isinstance(metric, str) for metric in unsupported_metrics
+        ):
+            raise ValueError("unsupported_metrics debe ser una lista de texto")
         if execution_host is not None and not isinstance(execution_host, str):
             raise ValueError("execution_host debe ser texto o null")
 
@@ -182,5 +201,7 @@ class Job:
             cancel_requested=cancel_requested,
             request_id=request_id,
             cwd=cwd,
+            metrics=metrics,
+            unsupported_metrics=unsupported_metrics,
             execution_host=execution_host,
         )

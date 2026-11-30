@@ -18,6 +18,7 @@ run:
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 	$(PYTHON) verif/scripts/verify_hito1.py
+	$(PYTHON) verif/scripts/verify_hito3.py
 
 verify: check test
 

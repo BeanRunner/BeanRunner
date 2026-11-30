@@ -1,9 +1,9 @@
 # Bitácora de Uso de Inteligencia Artificial
 
-**Autor:** Bryan Aarón Avila Arellano  
-**Herramienta Utilizada:** Gemini  
-**Módulos / Funcionalidades:**  
-- **Hito 1:** `JobManager` (Listado y Cancelación de Trabajos - RF-09, RF-10), Pruebas Unitarias y Debugging de Integración.  
+**Autor:** Bryan Aarón Avila Arellano
+**Herramienta Utilizada:** Gemini
+**Módulos / Funcionalidades:**
+- **Hito 1:** `JobManager` (Listado y Cancelación de Trabajos - RF-09, RF-10), Pruebas Unitarias y Debugging de Integración.
 - **Avance 03 (Hito Final):** Cliente Remoto TCP (`#56`), Operaciones Remotas de Ciclo de Vida (`#57`), Recuperación Post-Reinicio y Persistencia (`#59`), Empaquetado, Versionado y Release Notes (`#64`).
 
 ---

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import hmac
 import json
 import logging
@@ -11,6 +12,9 @@ import signal
 import socket
 import socketserver
 import threading
+import time
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +25,7 @@ from .service import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     MAX_REQUEST_SIZE,
+    PROTOCOL_VERSION,
     is_local_host,
     validate_auth_token,
 )
@@ -34,6 +39,13 @@ class BeanRequestHandler(socketserver.StreamRequestHandler):
     timeout = 1.0
 
     def handle(self) -> None:
+        if not self.bean_server.is_peer_allowed(self.client_address[0]):
+            self._record_rejection(
+                {},
+                PermissionError(f"IP no autorizada: {self.client_address[0]}"),
+            )
+            self._write_response({"ok": False, "error": "IP no autorizada."})
+            return
         try:
             raw_request = self.rfile.readline(MAX_REQUEST_SIZE + 1)
         except socket.timeout:
@@ -81,8 +93,15 @@ class BeanRequestHandler(socketserver.StreamRequestHandler):
         encoded = (
             json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n"
         ).encode("utf-8")
-        self.wfile.write(encoded)
-        self.wfile.flush()
+        try:
+            self.wfile.write(encoded)
+            self.wfile.flush()
+        except OSError as error:
+            logger.info(
+                "Cliente %s se desconectó antes de recibir la respuesta: %s",
+                self.client_address[0],
+                error,
+            )
 
 
 class BeanServer(socketserver.ThreadingTCPServer):
@@ -94,6 +113,7 @@ class BeanServer(socketserver.ThreadingTCPServer):
         self,
         address: tuple[str, int],
         runner: JobRunner | None,
+        allowed_networks: Sequence[str] = (),
         *,
         auth_token: str | None = None,
         max_client_connections: int = DEFAULT_MAX_CLIENT_CONNECTIONS,
@@ -111,6 +131,14 @@ class BeanServer(socketserver.ThreadingTCPServer):
         self.auth_token = auth_token
         self._client_slots = threading.BoundedSemaphore(max_client_connections)
         self.stopping = threading.Event()
+        try:
+            self.allowed_networks = tuple(
+                ipaddress.ip_network(network, strict=False)
+                for network in allowed_networks
+            )
+        except ValueError as error:
+            raise ValueError(f"Red autorizada inválida: {error}") from error
+        self.started_at = time.monotonic()
         self._shutdown_requested = threading.Event()
         self._serving = threading.Event()
         self._serve_finished = threading.Event()
@@ -201,11 +229,40 @@ class BeanServer(socketserver.ThreadingTCPServer):
             ):
                 raise ValueError("Autenticación requerida o token inválido.")
         runner = self.job_runner
+        if request.get("version") != PROTOCOL_VERSION:
+            raise ValueError(
+                f"Versión de protocolo incompatible; se requiere {PROTOCOL_VERSION}."
+            )
         operation = request.get("operation")
         if not isinstance(operation, str):
             raise ValueError("Falta el campo operation.")
         if operation == "ping":
             return {"ok": True}
+        if operation == "health":
+            jobs = runner.list_jobs()
+            counts = Counter(job.status.value for job in jobs)
+            events = runner.event_log.recent(500) if runner.event_log else []
+            error_events = [
+                event
+                for event in events
+                if event.get("event")
+                in {
+                    "job_failed",
+                    "job_cancel_escalation_failed",
+                    "request_rejected",
+                }
+            ]
+            return {
+                "ok": True,
+                "status": "healthy",
+                "uptime_seconds": round(time.monotonic() - self.started_at, 3),
+                "jobs": {
+                    "running": counts[JobStatus.RUNNING.value],
+                    "queued": counts[JobStatus.QUEUED.value],
+                    "total": len(jobs),
+                },
+                "recent_error_count": len(error_events),
+            }
         if operation == "submit":
             command = request.get("command")
             if not isinstance(command, list) or not all(
@@ -247,6 +304,17 @@ class BeanServer(socketserver.ThreadingTCPServer):
             if job is None:
                 raise ValueError(f"No se encontró el trabajo {job_id}.")
             return {"ok": True, "stdout": job.stdout, "stderr": job.stderr}
+        if operation == "metrics":
+            job_id = self._required_string(request, "job_id")
+            job = runner.get_job(job_id)
+            if job is None:
+                raise ValueError(f"No se encontró el trabajo {job_id}.")
+            return {
+                "ok": True,
+                "job_id": job.id,
+                "metrics": job.metrics,
+                "unsupported_metrics": job.unsupported_metrics,
+            }
         if operation == "cancel":
             job_id = self._required_string(request, "job_id")
             success, message = runner.cancel_job(job_id)
@@ -306,6 +374,15 @@ class BeanServer(socketserver.ThreadingTCPServer):
                 self._shutdown_error
             )
 
+    def is_peer_allowed(self, address: str) -> bool:
+        try:
+            peer = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        if peer.is_loopback:
+            return True
+        return any(peer in network for network in self.allowed_networks)
+
 
 def serve(
     data_dir: Path,
@@ -313,18 +390,19 @@ def serve(
     port: int,
     max_concurrency: int,
     max_queue_size: int,
-    allow_remote: bool = False,
+    allowed_networks: Sequence[str] = (),
     max_client_connections: int = DEFAULT_MAX_CLIENT_CONNECTIONS,
 ) -> None:
-    if not is_local_host(host) and not allow_remote:
+    if not is_local_host(host) and not allowed_networks:
         raise ValueError(
             "El acceso remoto está deshabilitado; inicia el servicio con "
-            "--allow-remote dentro de una red de confianza."
+            "--allow-network <CIDR> para autorizar explícitamente la LAN o VPN."
         )
     auth_token = os.environ.get("BEANRUNNER_AUTH_TOKEN") or None
     server = BeanServer(
         (host, port),
         None,
+        allowed_networks,
         auth_token=auth_token,
         max_client_connections=max_client_connections,
     )
@@ -383,9 +461,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-concurrency", type=int, default=3)
     parser.add_argument("--max-queue-size", type=int, default=100)
     parser.add_argument(
-        "--allow-remote",
-        action="store_true",
-        help="permite escuchar fuera de loopback; úsalo solo en redes de confianza",
+        "--allow-network",
+        action="append",
+        default=[],
+        metavar="CIDR",
+        help="autoriza una IP o red IPv4/IPv6; puede repetirse",
     )
     parser.add_argument(
         "--max-client-connections",
@@ -408,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.port,
             arguments.max_concurrency,
             arguments.max_queue_size,
-            arguments.allow_remote,
+            arguments.allow_network,
             arguments.max_client_connections,
         )
     except (OSError, ValueError, RuntimeError) as error:

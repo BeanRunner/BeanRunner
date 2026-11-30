@@ -1,8 +1,8 @@
 # Release Notes — BeanRunner v1.0.0
 
-**Fecha de liberación:** Diciembre 2026  
-**Etiqueta de Git:** `v1.0.0`  
-**Plataforma objetivo:** Linux (Ubuntu 22.04/24.04 y WSL2) con Python 3.10+  
+**Fecha de liberación:** Diciembre 2026
+**Etiqueta de Git:** `v1.0.0`
+**Plataforma objetivo:** Linux (Ubuntu 22.04/24.04 y WSL2) con Python 3.10+
 **Materia:** Programación de Sistemas Avanzados (2026B) — CUCEI, Universidad de Guadalajara
 
 ## Funciones principales
@@ -14,7 +14,7 @@
 - Idempotencia de envíos mediante `request_id` para evitar duplicación ante reintentos de red.
 
 ### 2. Servicio en red (LAN/VPN) y cierre controlado
-- Servicio TCP JSON-lines (`src.server`) en modo loopback por defecto (`127.0.0.1:43827`) y habilitación explícita en red mediante `--allow-remote`.
+- Servicio TCP JSON-lines (`src.server`) en modo loopback por defecto (`127.0.0.1:43827`); el acceso remoto requiere redes explícitas con `--allow-network`.
 - Límite de conexiones concurrentes (`--max-client-connections`, 32 por defecto) con rechazo explícito ante saturación.
 - Autenticación opcional mediante token compartido (`BEANRUNNER_AUTH_TOKEN`, mínimo 32 caracteres ASCII) validado en tiempo constante sobre red VPN privada.
 - Cierre controlado mediante `bean stop` y señales POSIX (`SIGINT`/`SIGTERM`), drenando conexiones activas, cancelando trabajos en curso y liberando el puerto.

@@ -2,6 +2,7 @@ import subprocess
 import socket
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -74,6 +75,23 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(job.exit_code, 0)
         self.assertEqual(job.stdout, "runner ok\n")
         self.assertEqual(job.stderr, "")
+        self.assertGreater(job.metrics["duration_seconds"], 0)
+        self.assertTrue(
+            "cpu_time_seconds" in job.metrics
+            or any(
+                item.startswith("cpu_time_seconds")
+                for item in job.unsupported_metrics
+            )
+        )
+        self.assertTrue(
+            "peak_memory_bytes" in job.metrics
+            or any(
+                item.startswith("peak_memory_bytes")
+                for item in job.unsupported_metrics
+            )
+        )
+        if "peak_memory_bytes" in job.metrics:
+            self.assertGreater(job.metrics["peak_memory_bytes"], 0)
         self.assertEqual(job.execution_host, socket.gethostname())
         self.assertIsNotNone(job.started_at)
         self.assertIsNotNone(job.finished_at)
@@ -123,6 +141,34 @@ class JobRunnerTests(unittest.TestCase):
         self.assertIsNotNone(process.returncode)
         self.assertTrue(process.stdout.closed)
         self.assertTrue(process.stderr.closed)
+
+    def test_concurrent_cancellation_requests_leave_one_terminal_state(self) -> None:
+        runner = JobRunner()
+        job = runner.submit_job(
+            [sys.executable, "-c", "import time; time.sleep(30)"]
+        )
+        barrier = threading.Barrier(3)
+        results = []
+
+        def cancel_job() -> None:
+            barrier.wait()
+            results.append(runner.cancel_job(job.id))
+
+        threads = [threading.Thread(target=cancel_job) for _ in range(2)]
+        try:
+            for thread in threads:
+                thread.start()
+            barrier.wait()
+            for thread in threads:
+                thread.join(timeout=3)
+            runner.executor.wait_for_jobs([job.id], timeout=3)
+
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(isinstance(result[0], bool) for result in results))
+            self.assertEqual(job.status, JobStatus.CANCELED)
+            self.assertTrue(job.is_terminal)
+        finally:
+            runner.shutdown()
 
     def test_cancellation_escalates_to_kill_after_grace_period(self) -> None:
         executor = JobExecutor()

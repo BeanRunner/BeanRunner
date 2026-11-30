@@ -17,12 +17,14 @@ from .service import PROTOCOL_VERSION, ServiceClient, ServiceError, default_data
 COMMANDS = (
     "help",
     "ping",
+    "health",
     "submit",
     "run",
     "jobs",
     "list",
     "status",
     "output",
+    "metrics",
     "cancel",
     "events",
     "stop",
@@ -43,9 +45,11 @@ Comandos:
   submit <programa> [...] Envía explícitamente un programa como trabajo.
   run <programa> [...]  Ejecuta aunque el nombre coincida con un comando bean.
   ping                  Verifica conectividad con el servicio local o remoto.
+  health                Resume salud del servicio y trabajos activos.
   jobs [estado]         Lista trabajos; estado es opcional.
   status <job-id>       Consulta metadatos de un trabajo.
   output <job-id>       Muestra stdout y stderr guardados.
+  metrics <job-id>      Muestra recursos medidos y métricas no soportadas.
   cancel <job-id>       Solicita cancelar un trabajo.
   events [limite]       Muestra eventos recientes (por defecto 50).
   doctor                Diagnostica configuración, almacenamiento y servicio.
@@ -74,12 +78,14 @@ En modo interactivo también están disponibles `history`, `exit` y `quit`.
 
 COMMAND_HELP = {
     "ping": "Uso: bean [--host <ip>] [--port <puerto>] ping\nVerifica que el servicio local o remoto esté accesible.",
+    "health": "Uso: bean [--host <ip>] [--port <puerto>] health\nResume salud del servicio y trabajos activos.",
     "jobs": "Uso: bean jobs [estado]\nEstados: "
     + ", ".join(STATUSES)
     + "\nEjemplo: bean jobs RUNNING",
     "list": "Uso: bean list [estado]\nEs alias de `bean jobs [estado]`.",
     "status": "Uso: bean status <job-id>\nMuestra estado, PID, timestamps y código de salida.",
     "output": "Uso: bean output <job-id>\nMuestra por separado la salida stdout y stderr guardada.",
+    "metrics": "Uso: bean metrics <job-id>\nMuestra recursos medidos y métricas no soportadas.",
     "cancel": "Uso: bean cancel <job-id>\nCancela un trabajo en cola o solicita terminar el proceso activo.",
     "events": "Uso: bean events [limite]\nMuestra hasta 500 eventos recientes; por defecto, 50.",
     "stop": "Uso: bean stop\nDetiene el servicio sin borrar el historial.",
@@ -278,6 +284,12 @@ def _run_command(
                 json_output,
             )
             return 0
+        if action == "health":
+            if len(arguments) != 1:
+                return _usage("bean health", error_output)
+            response = client.request("health")
+            _success(response, output, quiet, json_output)
+            return 0
         if action in {"jobs", "list"}:
             if len(arguments) > 2:
                 return _usage("bean jobs [estado]", error_output)
@@ -314,6 +326,33 @@ def _run_command(
                 stdout_text += "\n"
             human = f"STDOUT:\n{stdout_text}STDERR:\n{data['stderr']}"
             _success(data if json_output else human, output, quiet, json_output)
+            return 0
+        if action == "metrics":
+            if len(arguments) != 2:
+                return _usage("bean metrics <job-id>", error_output)
+            response = client.request("metrics", job_id=arguments[1])
+            data = {
+                "job_id": response["job_id"],
+                "metrics": response["metrics"],
+                "unsupported_metrics": response["unsupported_metrics"],
+            }
+            if json_output:
+                _success(data, output, quiet, json_output)
+            else:
+                lines = [f"Métricas del trabajo {data['job_id']}:"]
+                if data["metrics"]:
+                    lines.extend(
+                        f"  {name}: {value}"
+                        for name, value in data["metrics"].items()
+                    )
+                else:
+                    lines.append("  Aún no hay métricas disponibles.")
+                if data["unsupported_metrics"]:
+                    lines.append("  No disponibles:")
+                    lines.extend(
+                        f"    {name}" for name in data["unsupported_metrics"]
+                    )
+                _success("\n".join(lines), output, quiet, json_output)
             return 0
         if action == "cancel":
             if len(arguments) != 2:
