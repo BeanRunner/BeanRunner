@@ -74,6 +74,7 @@ class Job:
     cwd: str | None = None
     metrics: dict[str, int | float] = field(default_factory=dict)
     unsupported_metrics: list[str] = field(default_factory=list)
+    execution_host: str | None = None
 
     @property
     def is_terminal(self) -> bool:
@@ -109,6 +110,7 @@ class Job:
             "cwd": self.cwd,
             "metrics": dict(self.metrics),
             "unsupported_metrics": list(self.unsupported_metrics),
+            "execution_host": self.execution_host,
         }
         if include_output:
             data["stdout"] = self.stdout
@@ -149,6 +151,7 @@ class Job:
         cwd = data.get("cwd")
         metrics = data.get("metrics", {})
         unsupported_metrics = data.get("unsupported_metrics", [])
+        execution_host = data.get("execution_host")
         if error_message is not None and not isinstance(error_message, str):
             raise ValueError("error_message debe ser texto o null")
         if not isinstance(cancel_requested, bool):
@@ -169,6 +172,8 @@ class Job:
             isinstance(metric, str) for metric in unsupported_metrics
         ):
             raise ValueError("unsupported_metrics debe ser una lista de texto")
+        if execution_host is not None and not isinstance(execution_host, str):
+            raise ValueError("execution_host debe ser texto o null")
 
         created_at = _parse_datetime(data.get("created_at"), "created_at")
         started_at = _parse_datetime(
@@ -198,4 +203,5 @@ class Job:
             cwd=cwd,
             metrics=metrics,
             unsupported_metrics=unsupported_metrics,
+            execution_host=execution_host,
         )

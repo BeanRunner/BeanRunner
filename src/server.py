@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import hmac
 import json
 import logging
+import os
+import signal
+import socket
 import socketserver
 import threading
 import time
@@ -23,13 +27,17 @@ from .service import (
     MAX_REQUEST_SIZE,
     PROTOCOL_VERSION,
     is_local_host,
+    validate_auth_token,
 )
 
 
-logger = logging.getLogger(__name__)
+DEFAULT_MAX_CLIENT_CONNECTIONS = 32
+logger = logging.getLogger("BeanServer")
 
 
 class BeanRequestHandler(socketserver.StreamRequestHandler):
+    timeout = 1.0
+
     def handle(self) -> None:
         if not self.bean_server.is_peer_allowed(self.client_address[0]):
             self._record_rejection(
@@ -38,7 +46,10 @@ class BeanRequestHandler(socketserver.StreamRequestHandler):
             )
             self._write_response({"ok": False, "error": "IP no autorizada."})
             return
-        raw_request = self.rfile.readline(MAX_REQUEST_SIZE + 1)
+        try:
+            raw_request = self.rfile.readline(MAX_REQUEST_SIZE + 1)
+        except socket.timeout:
+            return
         if len(raw_request) > MAX_REQUEST_SIZE:
             self._record_rejection({}, ValueError("Solicitud demasiado grande."))
             self._write_response({"ok": False, "error": "Solicitud demasiado grande."})
@@ -95,15 +106,30 @@ class BeanRequestHandler(socketserver.StreamRequestHandler):
 
 class BeanServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
-    daemon_threads = True
+    daemon_threads = False
+    block_on_close = True
 
     def __init__(
         self,
         address: tuple[str, int],
         runner: JobRunner | None,
         allowed_networks: Sequence[str] = (),
+        *,
+        auth_token: str | None = None,
+        max_client_connections: int = DEFAULT_MAX_CLIENT_CONNECTIONS,
     ) -> None:
+        if (
+            not isinstance(max_client_connections, int)
+            or isinstance(max_client_connections, bool)
+            or max_client_connections < 1
+        ):
+            raise ValueError("max_client_connections debe ser al menos 1.")
+        if auth_token is not None:
+            auth_token = validate_auth_token(auth_token)
+
         self.runner = runner
+        self.auth_token = auth_token
+        self._client_slots = threading.BoundedSemaphore(max_client_connections)
         self.stopping = threading.Event()
         try:
             self.allowed_networks = tuple(
@@ -113,7 +139,79 @@ class BeanServer(socketserver.ThreadingTCPServer):
         except ValueError as error:
             raise ValueError(f"Red autorizada inválida: {error}") from error
         self.started_at = time.monotonic()
+        self._shutdown_requested = threading.Event()
+        self._serving = threading.Event()
+        self._serve_finished = threading.Event()
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_thread: threading.Thread | None = None
+        self._shutdown_error: Exception | None = None
+        self.shutdown_reason: str | None = None
         super().__init__(address, BeanRequestHandler)
+
+    def process_request(self, request: socket.socket, client_address: Any) -> None:
+        if not self._client_slots.acquire(blocking=False):
+            try:
+                self._discard_rejected_request(request)
+                request.settimeout(1.0)
+                response = {
+                    "ok": False,
+                    "error": "El servicio alcanzó el límite de conexiones concurrentes.",
+                }
+                request.sendall(
+                    (json.dumps(response, separators=(",", ":")) + "\n").encode(
+                        "utf-8"
+                    )
+                )
+            except OSError:
+                logger.debug("Cliente saturado desconectado: %s", client_address[0])
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._client_slots.release()
+            raise
+
+    @staticmethod
+    def _discard_rejected_request(request: socket.socket) -> None:
+        remaining = MAX_REQUEST_SIZE + 1
+        request.settimeout(0.1)
+        while remaining:
+            try:
+                data = request.recv(min(65536, remaining))
+            except socket.timeout:
+                return
+            if not data or b"\n" in data:
+                return
+            remaining -= len(data)
+
+    def process_request_thread(
+        self,
+        request: socket.socket,
+        client_address: Any,
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._client_slots.release()
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        with self._shutdown_lock:
+            self._shutdown_thread = threading.Thread(
+                target=self._shutdown_after_request,
+                name="beanrunner-server-shutdown",
+                daemon=True,
+            )
+            self._shutdown_thread.start()
+        try:
+            super().serve_forever(poll_interval=poll_interval)
+        finally:
+            self._serve_finished.set()
+            self._shutdown_requested.set()
+
+    def service_actions(self) -> None:
+        self._serving.set()
 
     @property
     def job_runner(self) -> JobRunner:
@@ -122,6 +220,14 @@ class BeanServer(socketserver.ThreadingTCPServer):
         return self.runner
 
     def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
+        if self.auth_token is not None:
+            supplied_token = request.get("auth_token")
+            if (
+                not isinstance(supplied_token, str)
+                or not supplied_token.isascii()
+                or not hmac.compare_digest(supplied_token, self.auth_token)
+            ):
+                raise ValueError("Autenticación requerida o token inválido.")
         runner = self.job_runner
         if request.get("version") != PROTOCOL_VERSION:
             raise ValueError(
@@ -227,7 +333,7 @@ class BeanServer(socketserver.ThreadingTCPServer):
         if operation == "stop":
             if runner.event_log is not None:
                 runner.event_log.record("service_stop")
-            threading.Thread(target=self._stop, daemon=True).start()
+            self.request_shutdown("stop")
             return {"ok": True, "message": "Servicio detenido."}
         raise ValueError(f"Operación desconocida: {operation}")
 
@@ -238,10 +344,35 @@ class BeanServer(socketserver.ThreadingTCPServer):
             raise ValueError(f"{key} debe ser texto no vacío.")
         return value
 
-    def _stop(self) -> None:
-        if not self.stopping.is_set():
+    def request_shutdown(self, reason: str) -> None:
+        with self._shutdown_lock:
+            if self.stopping.is_set():
+                return
+            self.shutdown_reason = reason
             self.stopping.set()
+            self._shutdown_requested.set()
+
+    def _shutdown_after_request(self) -> None:
+        self._shutdown_requested.wait()
+        if self._serve_finished.is_set():
+            return
+        self._serving.wait()
+        if self._serve_finished.is_set():
+            return
+        try:
             self.shutdown()
+        except Exception as error:
+            self._shutdown_error = error
+
+    def wait_for_shutdown(self) -> None:
+        with self._shutdown_lock:
+            shutdown_thread = self._shutdown_thread
+        if shutdown_thread is not None:
+            shutdown_thread.join()
+        if self._shutdown_error is not None:
+            raise RuntimeError("No se pudo detener el servidor.") from (
+                self._shutdown_error
+            )
 
     def is_peer_allowed(self, address: str) -> bool:
         try:
@@ -260,15 +391,27 @@ def serve(
     max_concurrency: int,
     max_queue_size: int,
     allowed_networks: Sequence[str] = (),
+    max_client_connections: int = DEFAULT_MAX_CLIENT_CONNECTIONS,
 ) -> None:
     if not is_local_host(host) and not allowed_networks:
         raise ValueError(
             "El acceso remoto está deshabilitado; inicia el servicio con "
             "--allow-network <CIDR> para autorizar explícitamente la LAN o VPN."
         )
-    server = BeanServer((host, port), None, allowed_networks)
+    auth_token = os.environ.get("BEANRUNNER_AUTH_TOKEN") or None
+    server = BeanServer(
+        (host, port),
+        None,
+        allowed_networks,
+        auth_token=auth_token,
+        max_client_connections=max_client_connections,
+    )
     runner: JobRunner | None = None
+    event_log: EventLog | None = None
+    previous_handlers: dict[int, Any] = {}
+    service_started = False
     try:
+        previous_handlers = _install_signal_handlers(server)
         event_log = EventLog(data_dir)
         runner = JobRunner(
             data_dir=data_dir,
@@ -277,12 +420,37 @@ def serve(
         )
         server.runner = runner
         event_log.record("service_started", details={"host": host, "port": port})
-        with server:
-            server.serve_forever(poll_interval=0.1)
+        service_started = True
+        server.serve_forever(poll_interval=0.1)
+        server.wait_for_shutdown()
     finally:
-        if runner is not None:
-            runner.shutdown()
-        server.server_close()
+        try:
+            try:
+                server.server_close()
+            finally:
+                if runner is not None:
+                    runner.shutdown()
+            if event_log is not None and service_started:
+                event_log.record(
+                    "service_stopped",
+                    details={"reason": server.shutdown_reason},
+                )
+        finally:
+            for signum, previous_handler in previous_handlers.items():
+                signal.signal(signum, previous_handler)
+
+
+def _install_signal_handlers(server: BeanServer) -> dict[int, Any]:
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+
+    def handle_signal(signum: int, _frame: Any) -> None:
+        server.request_shutdown(signal.Signals(signum).name)
+
+    previous_handlers: dict[int, Any] = {}
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.signal(signum, handle_signal)
+    return previous_handlers
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -298,6 +466,11 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="CIDR",
         help="autoriza una IP o red IPv4/IPv6; puede repetirse",
+    )
+    parser.add_argument(
+        "--max-client-connections",
+        type=int,
+        default=DEFAULT_MAX_CLIENT_CONNECTIONS,
     )
     arguments = parser.parse_args(argv)
     log_path = arguments.data_dir / "daemon.log"
@@ -316,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.max_concurrency,
             arguments.max_queue_size,
             arguments.allow_network,
+            arguments.max_client_connections,
         )
     except (OSError, ValueError, RuntimeError) as error:
         logging.exception("No se pudo iniciar el servicio")

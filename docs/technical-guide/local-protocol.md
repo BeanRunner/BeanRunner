@@ -18,8 +18,8 @@ servidor enlazado a una interfaz remota rechaza el inicio si no recibe al menos
 una IP/CIDR:
 
 ```text
-python -m src.server --data-dir <directorio> --host 0.0.0.0 \
-  --allow-network 192.168.1.0/24 --allow-network 10.8.0.4/32
+python -m src.server --data-dir <directorio> --host <IPv4-VPN> \
+  --allow-network <CIDR-VPN> --max-client-connections 32
 ```
 
 Se admiten redes IPv4 e IPv6 y la opción `--allow-network` se puede repetir.
@@ -49,7 +49,7 @@ operación y una desconexión no detiene trabajos ni el servicio.
 | `ping` | — | Disponibilidad del servicio. |
 | `health` | — | Estado, tiempo activo, trabajos en cola/ejecución y errores recientes. |
 | `submit` | `command` (argumentos separados), `request_id`, `cwd` | Metadatos e ID del trabajo. |
-| `jobs` | `status` opcional | Trabajos y tabla legible. |
+| `jobs` | `status` opcional | Trabajos y tabla legible, del más viejo al más reciente. Los metadatos incluyen `execution_host` cuando el proceso ya inició. |
 | `status` | `job_id` | Metadatos del trabajo. |
 | `output` | `job_id` | `stdout` y `stderr` separados. |
 | `metrics` | `job_id` | Métricas disponibles y métricas no soportadas. |
@@ -62,10 +62,85 @@ directorio, se devuelve el trabajo ya registrado; reutilizarlo con otro
 contenido se rechaza. Los envíos independientes usan claves distintas y crean
 trabajos separados.
 
-## Límite de seguridad actual
+## Acceso remoto protegido por VPN
 
-El protocolo no incluye autenticación ni cifrado. La lista CIDR es un control de
-acceso a nivel de red, no una identidad fuerte, y no reemplaza un firewall ni
-una VPN. Las solicitudes permitidas pueden ejecutar comandos, cancelar
-trabajos, consultar salidas y detener el servicio. Nunca expongas el puerto
-directamente a Internet.
+Sin `BEANRUNNER_AUTH_TOKEN`, el protocolo no autentica solicitudes. La lista
+CIDR es un control de acceso a nivel de red, no una identidad fuerte, y no
+reemplaza un firewall ni una VPN. Un token configurado autentica con
+comparación segura, pero no cifra el tráfico. Las solicitudes permitidas
+pueden ejecutar comandos, cancelar trabajos, consultar salidas y detener el
+servicio. Usa una VPN privada o LAN de confianza, aplica reglas de firewall y
+nunca expongas el puerto directamente a Internet.
+
+Como control adicional, configura `BEANRUNNER_AUTH_TOKEN` en el proceso
+servidor y en los clientes. Si el servidor tiene un token configurado, valida
+cada solicitud mediante comparación segura; el token debe tener al menos 32
+caracteres ASCII. La autenticación no cifra el tráfico: usa la VPN como canal
+privado y cifrado, y no compartas el token por el repositorio, argumentos de
+proceso o bitácoras.
+
+La VPN proporciona el canal privado entre los equipos; si se configura, el
+token autoriza las solicitudes de BeanRunner. Limita también el firewall del
+equipo servidor para permitir el puerto únicamente desde la interfaz/red VPN.
+
+### Conectar dos computadoras
+
+1. Instala una VPN privada en ambas computadoras. Para una demostración rápida
+   se puede usar Tailscale: inicia sesión en el mismo tailnet en ambos equipos
+   y confirma que las políticas del tailnet permitan el tráfico entre ellos.
+   También se puede usar una VPN WireGuard administrada por el equipo. No abras
+   el puerto de BeanRunner en el router.
+2. En la computadora servidora, identifica su IPv4 asignada por la VPN.
+   Genera una clave aleatoria con Python y compártela con el cliente por un
+   canal privado, no por Git:
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+   Usa la misma clave en ambas computadoras; no la guardes en el repositorio.
+3. En PowerShell, configura el servidor y arráncalo en la dirección VPN con el
+   acceso remoto habilitado:
+
+   ```powershell
+   $env:BEANRUNNER_AUTH_TOKEN = "<clave-aleatoria-compartida>"
+   python -m src.server --data-dir "$env:LOCALAPPDATA\BeanRunner" `
+     --host "<IPv4-VPN-del-servidor>" --port 43827 `
+     --allow-network "<CIDR-VPN>"
+   ```
+
+4. En la computadora cliente, configura la misma clave y la dirección VPN del
+   servidor, luego ejecuta una operación `bean`:
+
+   ```powershell
+   $env:BEANRUNNER_AUTH_TOKEN = "<clave-aleatoria-compartida>"
+   $env:BEANRUNNER_HOST = "<IPv4-VPN-del-servidor>"
+   $env:BEANRUNNER_PORT = "43827"
+   bean jobs
+   bean python -c "print('trabajo remoto')"
+   ```
+
+Los comandos enviados se ejecutan en la computadora servidora, con sus
+permisos y archivos. Conecta solo equipos de confianza y envía comandos que
+ambos usuarios estén autorizados a ejecutar. La allowlist CIDR es adicional a
+la VPN/token; no actives redes públicas ni expongas el puerto a Internet.
+
+## Concurrencia y límites
+
+El servidor atiende solicitudes con hilos concurrentes, con un máximo
+configurable de conexiones activas (`--max-client-connections`, 32 por defecto).
+Al alcanzar ese máximo, las conexiones adicionales reciben un rechazo explícito
+sin bloquear el bucle de aceptación ni crear hilos ilimitados. El límite de
+conexiones es independiente de `max_concurrency`, que controla procesos de
+trabajo simultáneos; los trabajos restantes esperan en la cola.
+
+## Cierre controlado
+
+La operación `stop` y las señales del sistema operativo `SIGINT` y `SIGTERM`
+solicitan el mismo cierre controlado. El servidor deja de aceptar conexiones,
+espera a que los handlers activos terminen (las conexiones sin una solicitud
+se descartan tras un timeout), y después cancela los trabajos en cola y los
+procesos activos. El runner espera a que sus monitores recojan la salida y
+persistan los estados finales antes de cerrar. Al completar la limpieza se
+registra el evento `service_stopped`; el puerto queda disponible para un nuevo
+arranque.

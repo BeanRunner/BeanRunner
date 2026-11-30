@@ -118,6 +118,15 @@ class JobStoreTests(unittest.TestCase):
             with self.assertRaisesRegex(StorageError, "Registro de salida inválido"):
                 store.load()
 
+    def test_loading_older_metadata_without_execution_host(self) -> None:
+        job = Job(command=["echo", "legacy"])
+        metadata = job.to_dict()
+        metadata.pop("execution_host")
+
+        restored = Job.from_dict(metadata)
+
+        self.assertIsNone(restored.execution_host)
+
     def test_restart_marks_unfinished_work_failed_with_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = JobStore(temporary_directory)
@@ -263,6 +272,225 @@ class JobStoreTests(unittest.TestCase):
 
             with self.assertRaisesRegex(RuntimeError, "No se pudieron cargar"):
                 store.load()
+
+    def test_recovery_cleans_orphan_temp_files_and_keeps_valid_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            job = Job(command=["echo", "ok"], request_id="req-tmp-1")
+            job.transition_to(JobStatus.RUNNING)
+            job.stdout = "salida integra\n"
+            job.exit_code = 0
+            job.transition_to(JobStatus.SUCCEEDED)
+            store.save(job)
+
+            job_dir = Path(temporary_directory) / "jobs" / job.id
+            orphan_meta = job_dir / "metadata.json.ab12cd34.tmp"
+            orphan_out = job_dir / "stdout.log.ef56gh78.tmp"
+            orphan_meta.write_text("{parcial", encoding="utf-8")
+            orphan_out.write_text("basura", encoding="utf-8")
+
+            runner = JobRunner(data_dir=temporary_directory)
+            try:
+                restored = runner.get_job(job.id)
+                self.assertIsNotNone(restored)
+                self.assertEqual(restored.status, JobStatus.SUCCEEDED)
+                self.assertEqual(restored.stdout, "salida integra\n")
+                self.assertFalse(orphan_meta.exists())
+                self.assertFalse(orphan_out.exists())
+                self.assertEqual(len(runner.recovery_summary["removed_temp_files"]), 2)
+                events = EventLog(temporary_directory).recent()
+                self.assertTrue(
+                    any(event["event"] == "storage_recovered" for event in events)
+                )
+            finally:
+                runner.shutdown()
+
+    def test_recovery_discards_uncommitted_job_dir_without_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            valid_job = Job(command=["echo", "alive"], request_id="req-valid-1")
+            valid_job.transition_to(JobStatus.RUNNING)
+            valid_job.exit_code = 0
+            valid_job.transition_to(JobStatus.SUCCEEDED)
+            store.save(valid_job)
+
+            incomplete_dir = Path(temporary_directory) / "jobs" / "interrupted-write-job"
+            incomplete_dir.mkdir()
+            (incomplete_dir / "stdout.log").write_text("", encoding="utf-8")
+            (incomplete_dir / "metadata.json.deadbeef.tmp").write_text(
+                '{"id":"interrupted"', encoding="utf-8"
+            )
+
+            runner = JobRunner(data_dir=temporary_directory)
+            try:
+                self.assertFalse(incomplete_dir.exists())
+                self.assertIsNotNone(runner.get_job(valid_job.id))
+                self.assertEqual(
+                    runner.recovery_summary["discarded_incomplete_jobs"],
+                    ["interrupted-write-job"],
+                )
+            finally:
+                runner.shutdown()
+
+    def test_event_log_recovers_from_truncated_tail_after_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            log = EventLog(temporary_directory)
+            log.record("service_started", None, {"host": "127.0.0.1"})
+            with log.path.open("ab") as stream:
+                stream.write(b'{"timestamp":"2026-11-27T00:00:00+00:00","event":"cut')
+
+            repaired = log.recover()
+            self.assertTrue(repaired)
+            events = log.recent()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]["event"], "service_started")
+
+    def test_recovery_distinguishes_terminal_interrupted_and_queued_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+
+            succeeded = Job(command=["echo", "done"], request_id="req-done")
+            succeeded.transition_to(JobStatus.RUNNING)
+            succeeded.stdout = "done\n"
+            succeeded.exit_code = 0
+            succeeded.transition_to(JobStatus.SUCCEEDED)
+
+            interrupted = Job(command=["sleep", "60"], request_id="req-running")
+            interrupted.transition_to(JobStatus.RUNNING)
+            interrupted.pid = 999999
+
+            queued = Job(
+                command=[sys.executable, "-c", "print('recovered-queued')"],
+                request_id="req-queued",
+            )
+
+            store.save(succeeded)
+            store.save(interrupted)
+            store.save(queued)
+
+            runner = JobRunner(data_dir=temporary_directory, max_concurrency=1)
+            try:
+                summary = runner.recovery_summary
+                self.assertIn(succeeded.id, summary["terminal_preserved"])
+                self.assertEqual(summary["interrupted_jobs"], [interrupted.id])
+                self.assertEqual(summary["requeued_jobs"], [queued.id])
+
+                restored_succeeded = runner.get_job(succeeded.id)
+                restored_interrupted = runner.get_job(interrupted.id)
+                restored_queued = runner.get_job(queued.id)
+
+                self.assertEqual(restored_succeeded.status, JobStatus.SUCCEEDED)
+                self.assertEqual(restored_succeeded.stdout, "done\n")
+                self.assertEqual(restored_interrupted.status, JobStatus.FAILED)
+
+                deadline = time.monotonic() + 5
+                while not restored_queued.is_terminal and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                runner.executor.wait_for_jobs([queued.id])
+                self.assertEqual(restored_queued.status, JobStatus.SUCCEEDED)
+                self.assertEqual(restored_queued.stdout, "recovered-queued\n")
+            finally:
+                runner.shutdown()
+
+    def test_hard_crash_sigkill_restart_recovers_cleanly(self) -> None:
+        import os
+        import signal
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            crash_script = """
+import sys, time
+from src.Job_Runner import JobRunner
+data_dir = sys.argv[1]
+runner = JobRunner(data_dir=data_dir, max_concurrency=1, max_queue_size=5)
+running = runner.submit_job([sys.executable, "-c", "import time; time.sleep(30)"], request_id="crash-running")
+queued = runner.submit_job([sys.executable, "-c", "print('after-crash')"], request_id="crash-queued")
+print(f"READY {running.id} {queued.id} {running.pid}", flush=True)
+time.sleep(30)
+"""
+            running_id = ""
+            queued_id = ""
+            child_pid: int | None = None
+            with subprocess.Popen(
+                [sys.executable, "-c", crash_script, temporary_directory],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            ) as process:
+                try:
+                    assert process.stdout is not None
+                    ready_line = process.stdout.readline().strip()
+                    self.assertTrue(
+                        ready_line.startswith("READY "),
+                        f"Salida inesperada del proceso simulado: {ready_line!r}",
+                    )
+                    _, running_id, queued_id, raw_pid = ready_line.split()
+                    child_pid = int(raw_pid)
+                    if hasattr(signal, "SIGKILL"):
+                        os.kill(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                    process.wait(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+                    if child_pid is not None:
+                        try:
+                            os.kill(
+                                child_pid,
+                                signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM,
+                            )
+                        except OSError:
+                            pass
+
+            recovered_runner = JobRunner(
+                data_dir=temporary_directory,
+                max_concurrency=1,
+                max_queue_size=5,
+            )
+            try:
+                running_job = recovered_runner.get_job(running_id)
+                queued_job = recovered_runner.get_job(queued_id)
+                self.assertIsNotNone(running_job)
+                self.assertIsNotNone(queued_job)
+                self.assertEqual(running_job.status, JobStatus.FAILED)
+                self.assertNotEqual(running_job.status, JobStatus.RUNNING)
+
+                deadline = time.monotonic() + 5
+                while not queued_job.is_terminal and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                recovered_runner.executor.wait_for_jobs([queued_id])
+                self.assertEqual(queued_job.status, JobStatus.SUCCEEDED)
+                self.assertEqual(queued_job.stdout, "after-crash\n")
+            finally:
+                recovered_runner.shutdown()
+
+    def test_persists_and_queries_500_jobs_within_latency_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = JobStore(temporary_directory)
+            saved_ids: list[str] = []
+            for index in range(500):
+                job = Job(command=["echo", str(index)], request_id=f"bulk-{index}")
+                job.transition_to(JobStatus.RUNNING)
+                job.stdout = f"{index}\n"
+                job.exit_code = 0
+                job.transition_to(JobStatus.SUCCEEDED)
+                store.save(job)
+                saved_ids.append(job.id)
+
+            runner = JobRunner(data_dir=temporary_directory)
+            try:
+                self.assertEqual(len(runner.list_jobs()), 500)
+                start = time.perf_counter()
+                sample = runner.get_job(saved_ids[250])
+                elapsed = time.perf_counter() - start
+                self.assertIsNotNone(sample)
+                self.assertEqual(sample.stdout, "250\n")
+                self.assertLess(elapsed, 1.0)
+            finally:
+                runner.shutdown()
 
 
 if __name__ == "__main__":

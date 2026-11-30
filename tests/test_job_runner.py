@@ -1,4 +1,5 @@
 import subprocess
+import socket
 import sys
 import tempfile
 import threading
@@ -91,6 +92,7 @@ class JobRunnerTests(unittest.TestCase):
         )
         if "peak_memory_bytes" in job.metrics:
             self.assertGreater(job.metrics["peak_memory_bytes"], 0)
+        self.assertEqual(job.execution_host, socket.gethostname())
         self.assertIsNotNone(job.started_at)
         self.assertIsNotNone(job.finished_at)
         runner.executor.wait_for_jobs([job.id])

@@ -12,8 +12,10 @@ consultar/listar trabajos, cancelarlos y recuperar su código de salida y
 `stdout`/`stderr`. Una entrada inválida se informa sin cerrar la sesión.
 
 Tanto la CLI interactiva como el comando global `bean` persisten los metadatos
-de los trabajos. `bean` usa un servicio local que se inicia automáticamente y
-solo escucha en loopback. No se incluye operación remota todavía.
+de los trabajos. `bean` usa un servicio que se inicia automáticamente para
+loopback. También puede conectarse a un servicio remoto sobre una VPN privada
+con autenticación opcional mediante token; los detalles están en la guía del
+[protocolo local](docs/technical-guide/local-protocol.md).
 
 ## Requisitos
 
@@ -99,10 +101,15 @@ para que la instalación editable apunte al checkout actual.
 El comando `bean` inicia el servicio local automáticamente la primera vez y
 se conecta a él en invocaciones posteriores. El servicio local escucha en
 loopback (`127.0.0.1`). Para acceso remoto, inicia el servidor explícitamente
-con `--host` y una o varias redes/IP autorizadas mediante `--allow-network`;
-las IP fuera de la lista se rechazan. El protocolo JSON Lines y sus límites se
-describen en
-[`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md).
+con `--host` apuntando a una interfaz privada y una o varias redes/IP
+autorizadas mediante `--allow-network`; las IP fuera de la lista se rechazan.
+El token `BEANRUNNER_AUTH_TOKEN` es opcional, pero recomendado; si se configura
+en el servidor, también debe configurarse en los clientes. El servicio limita
+las conexiones simultáneas y rechaza las que excedan el máximo. La VPN y
+BeanRunner deben restringirse a dispositivos de confianza: los comandos se
+ejecutan en el equipo servidor. Consulta
+[`docs/technical-guide/local-protocol.md`](docs/technical-guide/local-protocol.md)
+para los pasos y variables.
 
 ```text
 bean sleep 10             # Envia el programa sleep como trabajo
@@ -122,6 +129,10 @@ bean stop                 # Detiene el servicio local
 pico cuando el sistema operativo permite medirlos (Linux y Windows). Las
 métricas que no se pudieron medir se indican explícitamente; el muestreo es
 periódico y los valores son estimaciones, no límites ni cuotas del proceso.
+`bean jobs` muestra los trabajos del más viejo al más reciente e incluye la
+columna `EJECUTOR` con el nombre del equipo que inició cada proceso. Los
+trabajos que aún no comenzaron y los registros antiguos sin ese dato muestran
+`-`. Cada servicio lista los trabajos de su propio equipo.
 
 ### Ayuda y opciones de la CLI
 
@@ -156,10 +167,17 @@ repositorio:
 `%LOCALAPPDATA%\BeanRunner` en Windows, `~/.local/state/beanrunner` en Linux,
 o la ruta indicada por `BEANRUNNER_DATA_DIR`.
 El puerto local predeterminado es `43827`; puede cambiarse con
-`BEANRUNNER_PORT`. El acceso remoto requiere la lista `--allow-network` de
-direcciones/CIDR autorizadas. El protocolo todavía no cifra ni autentica;
-limita esas redes a una LAN/VPN de confianza y protege el puerto con el
-firewall.
+`BEANRUNNER_PORT`.
+`BEANRUNNER_HOST` selecciona la dirección del servicio para la CLI, y `--host`
+selecciona la interfaz donde escucha el servidor. El acceso remoto está
+deshabilitado por defecto y requiere una allowlist `--allow-network`; úsalo
+únicamente por una VPN privada, limita el puerto con el firewall a esa red y
+prefiere enlazar el servicio a la IPv4 privada de la VPN. El protocolo no cifra
+el tráfico. Configura en ambos equipos un
+`BEANRUNNER_AUTH_TOKEN` aleatorio de al menos 32 caracteres ASCII para exigir
+autenticación; nunca lo guardes en el repositorio. Un cliente configurado para
+un host remoto no inicia automáticamente un daemon en esa computadora: el
+servidor debe arrancarse allí explícitamente.
 
 Cada invocación genera una clave de solicitud única. La misma clave repetida
 por un reintento de transporte devuelve el mismo trabajo; dos invocaciones

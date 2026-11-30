@@ -2,9 +2,11 @@
 
 import json
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from .models import Job
@@ -23,19 +25,37 @@ class JobStore:
         self.output_log_path = self.data_dir / "outputs.jsonl"
         self._lock = threading.RLock()
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.last_load_report: dict[str, Any] = {
+            "loaded_jobs": 0,
+            "removed_temp_files": [],
+            "discarded_incomplete_jobs": [],
+        }
 
     def load(self) -> dict[str, Job]:
-        """Load all jobs and fail explicitly if a record is malformed."""
+        """Load all jobs, cleaning interrupted write artifacts and failing on corrupt metadata."""
         jobs: dict[str, Job] = {}
+        removed_temp_files: list[str] = []
+        discarded_incomplete_jobs: list[str] = []
+
         with self._lock:
             output_records = self._read_output_records()
-            for job_dir in sorted(self.jobs_dir.iterdir()):
-                if not job_dir.is_dir():
+            for entry in sorted(self.jobs_dir.iterdir()):
+                if entry.is_file() and entry.name.endswith(".tmp"):
+                    entry.unlink(missing_ok=True)
+                    removed_temp_files.append(entry.name)
                     continue
-                metadata_path = job_dir / "metadata.json"
+                if not entry.is_dir():
+                    continue
+
+                removed_temp_files.extend(self._cleanup_dir_temp_files(entry))
+                metadata_path = entry / "metadata.json"
                 if not metadata_path.is_file():
+                    if self._is_uncommitted_job_dir(entry):
+                        shutil.rmtree(entry)
+                        discarded_incomplete_jobs.append(entry.name)
+                        continue
                     raise StorageError(
-                        f"Falta metadata.json para el trabajo persistido {job_dir.name}."
+                        f"Falta metadata.json para el trabajo persistido {entry.name}."
                     )
                 try:
                     data = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -44,13 +64,13 @@ class JobStore:
                     if data.get("schema_version") != 1:
                         raise ValueError("versión de metadatos no compatible")
                     job = Job.from_dict(data)
-                    if job.id != job_dir.name:
+                    if job.id != entry.name:
                         raise ValueError("el ID no coincide con el directorio")
                     output = output_records.get(job.id)
                     if output is None:
                         # Compatibilidad con instalaciones que usaban dos archivos.
-                        job.stdout = self._read_output(job_dir / "stdout.log")
-                        job.stderr = self._read_output(job_dir / "stderr.log")
+                        job.stdout = self._read_output(entry / "stdout.log")
+                        job.stderr = self._read_output(entry / "stderr.log")
                     else:
                         job.stdout = output["stdout"]
                         job.stderr = output["stderr"]
@@ -59,7 +79,33 @@ class JobStore:
                         f"No se pudieron cargar los metadatos de {metadata_path}: {error}"
                     ) from error
                 jobs[job.id] = job
+
+            self.last_load_report = {
+                "loaded_jobs": len(jobs),
+                "removed_temp_files": removed_temp_files,
+                "discarded_incomplete_jobs": discarded_incomplete_jobs,
+            }
         return jobs
+
+    @staticmethod
+    def _cleanup_dir_temp_files(job_dir: Path) -> list[str]:
+        removed: list[str] = []
+        for child in sorted(job_dir.iterdir()):
+            if child.is_file() and child.name.endswith(".tmp"):
+                child.unlink(missing_ok=True)
+                removed.append(f"{job_dir.name}/{child.name}")
+        return removed
+
+    @staticmethod
+    def _is_uncommitted_job_dir(job_dir: Path) -> bool:
+        """Return True if a directory without metadata.json only holds empty initial artifacts."""
+        for child in job_dir.iterdir():
+            if child.is_dir():
+                return False
+            if child.name in {"stdout.log", "stderr.log"} and child.stat().st_size == 0:
+                continue
+            return False
+        return True
 
     def save(self, job: Job) -> None:
         """Persist output and metadata with each file replaced atomically."""

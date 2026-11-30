@@ -18,6 +18,8 @@ COMMANDS = (
     "help",
     "ping",
     "health",
+    "submit",
+    "run",
     "jobs",
     "list",
     "status",
@@ -40,6 +42,7 @@ HELP = """Uso:
 
 Comandos:
   <programa> [args...]  Envia un programa como trabajo.
+  submit <programa> [...] Envía explícitamente un programa como trabajo.
   run <programa> [...]  Ejecuta aunque el nombre coincida con un comando bean.
   ping                  Verifica conectividad con el servicio local o remoto.
   health                Resume salud del servicio y trabajos activos.
@@ -68,6 +71,7 @@ Ejemplos:
   bean --json jobs
   bean --host 192.168.1.50 --port 43827 ping
   bean --host 192.168.1.50 jobs
+Para exigir autenticación, configura BEANRUNNER_AUTH_TOKEN en ambos equipos.
 
 En modo interactivo también están disponibles `history`, `exit` y `quit`.
 """
@@ -86,6 +90,7 @@ COMMAND_HELP = {
     "events": "Uso: bean events [limite]\nMuestra hasta 500 eventos recientes; por defecto, 50.",
     "stop": "Uso: bean stop\nDetiene el servicio sin borrar el historial.",
     "doctor": "Uso: bean doctor\nRevisa Python, la carpeta de datos y la conexión al servicio.",
+    "submit": "Uso: bean [--host <ip>] submit <programa> [argumentos...]\nEnvía un programa o comando como trabajo al servicio local o remoto.",
     "run": "Uso: bean run <programa> [argumentos...]\nEvita que un nombre reservado se interprete como comando bean.",
     "help": "Uso: bean help [comando]\nMuestra la ayuda general o la ayuda de un comando.",
     "--interactive": "Uso: bean [--host <ip>] [--port <puerto>] --interactive\nInicia el modo interactivo con historial y autocompletado cuando están disponibles.",
@@ -316,7 +321,10 @@ def _run_command(
                 return _usage("bean output <job-id>", error_output)
             response = client.request("output", job_id=arguments[1])
             data = {"stdout": response["stdout"], "stderr": response["stderr"]}
-            human = f"STDOUT:\n{data['stdout']}STDERR:\n{data['stderr']}"
+            stdout_text = data["stdout"]
+            if stdout_text and not stdout_text.endswith("\n"):
+                stdout_text += "\n"
+            human = f"STDOUT:\n{stdout_text}STDERR:\n{data['stderr']}"
             _success(data if json_output else human, output, quiet, json_output)
             return 0
         if action == "metrics":
@@ -395,9 +403,9 @@ def _run_command(
             _success(data, output, quiet, json_output)
             return 0
 
-        if action == "run":
+        if action in {"run", "submit"}:
             if len(arguments) < 2:
-                return _usage("bean run <programa> [argumentos...]", error_output)
+                return _usage(f"bean {action} <programa> [argumentos...]", error_output)
             command = arguments[1:]
         else:
             command = arguments

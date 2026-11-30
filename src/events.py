@@ -18,6 +18,35 @@ class EventLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
 
+    def recover(self) -> bool:
+        """Truncate a partial trailing line left by an abrupt crash.
+
+        Returns True if an incomplete trailing fragment was removed.
+        """
+        with self._lock:
+            if not self.path.exists():
+                return False
+            try:
+                raw = self.path.read_bytes()
+            except OSError as error:
+                raise StorageError(
+                    f"No se pudo inspeccionar la bitácora {self.path}: {error}"
+                ) from error
+            if not raw or raw.endswith(b"\n"):
+                return False
+            last_newline = raw.rfind(b"\n")
+            repaired = raw[: last_newline + 1] if last_newline != -1 else b""
+            try:
+                with self.path.open("wb") as stream:
+                    stream.write(repaired)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            except OSError as error:
+                raise StorageError(
+                    f"No se pudo reparar la bitácora {self.path}: {error}"
+                ) from error
+            return True
+
     def record(
         self,
         event: str,
