@@ -139,6 +139,46 @@ class ServiceClient:
             self._ensure_running()
             return self._exchange(request)
 
+    def ping(self) -> dict[str, Any]:
+        """Verify reachability of the target local or remote service."""
+        return self.request("ping")
+
+    def submit_job(
+        self,
+        command: list[str],
+        *,
+        request_id: str | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit a command to the service and return the registered job metadata."""
+        payload: dict[str, Any] = {
+            "command": list(command),
+            "cwd": cwd,
+        }
+        if request_id is not None:
+            payload["request_id"] = request_id
+        return self.request("submit", **payload)["job"]
+
+    def list_jobs(self, status: str | None = None) -> list[dict[str, Any]]:
+        """List registered jobs, optionally filtering by lifecycle status."""
+        return self.request("jobs", status=status)["jobs"]
+
+    def get_status(self, job_id: str) -> dict[str, Any]:
+        """Fetch metadata and current lifecycle state for a job."""
+        return self.request("status", job_id=job_id)["job"]
+
+    def get_output(self, job_id: str) -> dict[str, str]:
+        """Retrieve captured stdout and stderr separately for a job."""
+        response = self.request("output", job_id=job_id)
+        return {
+            "stdout": str(response["stdout"]),
+            "stderr": str(response["stderr"]),
+        }
+
+    def cancel_job(self, job_id: str) -> str:
+        """Request cancellation of a queued or running job."""
+        return str(self.request("cancel", job_id=job_id)["message"])
+
     def _ensure_running(self) -> None:
         if self.is_remote:
             return
