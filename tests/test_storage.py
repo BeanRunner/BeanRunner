@@ -37,6 +37,15 @@ class JobStoreTests(unittest.TestCase):
             self.assertTrue((job_dir / "stdout.log").is_file())
             self.assertTrue((job_dir / "stderr.log").is_file())
 
+    def test_loading_older_metadata_without_execution_host(self) -> None:
+        job = Job(command=["echo", "legacy"])
+        metadata = job.to_dict()
+        metadata.pop("execution_host")
+
+        restored = Job.from_dict(metadata)
+
+        self.assertIsNone(restored.execution_host)
+
     def test_restart_marks_unfinished_work_failed_with_reason(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = JobStore(temporary_directory)

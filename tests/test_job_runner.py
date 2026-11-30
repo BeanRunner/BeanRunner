@@ -1,4 +1,5 @@
 import subprocess
+import socket
 import sys
 import tempfile
 import time
@@ -73,6 +74,7 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(job.exit_code, 0)
         self.assertEqual(job.stdout, "runner ok\n")
         self.assertEqual(job.stderr, "")
+        self.assertEqual(job.execution_host, socket.gethostname())
         self.assertIsNotNone(job.started_at)
         self.assertIsNotNone(job.finished_at)
         runner.executor.wait_for_jobs([job.id])

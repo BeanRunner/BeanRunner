@@ -39,7 +39,7 @@ operación y una desconexión no detiene trabajos ni el servicio.
 |---|---|---|
 | `ping` | — | Disponibilidad del servicio. |
 | `submit` | `command` (argumentos separados), `request_id`, `cwd` | Metadatos e ID del trabajo. |
-| `jobs` | `status` opcional | Trabajos y tabla legible. |
+| `jobs` | `status` opcional | Trabajos y tabla legible, del más viejo al más reciente. Los metadatos incluyen `execution_host` cuando el proceso ya inició. |
 | `status` | `job_id` | Metadatos del trabajo. |
 | `output` | `job_id` | `stdout` y `stderr` separados. |
 | `cancel` | `job_id` | Resultado de la solicitud de cancelación. |

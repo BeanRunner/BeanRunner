@@ -1,5 +1,6 @@
 """Coordina el envío, la ejecución y la consulta de trabajos locales."""
 
+import socket
 import threading
 from collections import deque
 from pathlib import Path
@@ -271,6 +272,7 @@ class JobRunner:
             self._start_queued_jobs()
 
     def _on_job_started(self, job: Job) -> None:
+        job.execution_host = socket.gethostname()
         self._persist(job, "job_started", {"pid": job.pid})
 
     def _persist(
