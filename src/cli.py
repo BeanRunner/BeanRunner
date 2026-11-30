@@ -64,6 +64,7 @@ Ejemplos:
   bean --json jobs
   bean --host 192.168.1.50 --port 43827 ping
   bean --host 192.168.1.50 jobs
+Para exigir autenticación, configura BEANRUNNER_AUTH_TOKEN en ambos equipos.
 
 En modo interactivo también están disponibles `history`, `exit` y `quit`.
 """
