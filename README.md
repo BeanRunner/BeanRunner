@@ -122,6 +122,11 @@ bean doctor               # Diagnostica configuración y conexión al servicio
 bean stop                 # Detiene el servicio local
 ```
 
+`bean jobs` muestra los trabajos del más viejo al más reciente e incluye la
+columna `EJECUTOR` con el nombre del equipo que inició cada proceso. Los
+trabajos que aún no comenzaron y los registros antiguos sin ese dato muestran
+`-`. Cada servicio lista los trabajos de su propio equipo.
+
 ### Ayuda y opciones de la CLI
 
 `bean help <comando>` muestra la sintaxis y el propósito de un comando; por

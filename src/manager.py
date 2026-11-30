@@ -34,10 +34,12 @@ class JobManager:
             return self.jobs.get(job_id)
 
     def list_jobs(self, status_filter: JobStatus | None = None) -> list[Job]:
-        """Devuelve los trabajos y, si se indicó, filtra por estado."""
+        """Devuelve los trabajos del más viejo al más reciente."""
         with self._lock:
-            # Copiar los valores evita exponer directamente la vista del diccionario.
-            jobs = list(self.jobs.values())
+            jobs = sorted(
+                self.jobs.values(),
+                key=lambda job: (job.created_at, job.id),
+            )
             if status_filter is None:
                 return jobs
             return [job for job in jobs if job.status == status_filter]
@@ -47,7 +49,14 @@ class JobManager:
         if not jobs:
             return "No hay trabajos registrados."
 
-        header = f"{'JOB ID':<36} {'PID':<8} {'ESTADO':<12} {'CÓDIGO':<8} {'INICIO':<20} COMANDO"
+        executor_width = max(
+            len("EJECUTOR"),
+            *(len(job.execution_host or "-") for job in jobs),
+        )
+        header = (
+            f"{'JOB ID':<36} {'PID':<8} {'ESTADO':<12} {'CÓDIGO':<8} "
+            f"{'INICIO':<20} {'EJECUTOR':<{executor_width}} COMANDO"
+        )
         separator = "-" * len(header)
         lines = [header, separator]
 
@@ -56,10 +65,11 @@ class JobManager:
             pid = str(job.pid) if job.pid is not None else "-"
             exit_code = str(job.exit_code) if job.exit_code is not None else "-"
             inicio = job.started_at.strftime("%Y-%m-%d %H:%M:%S") if job.started_at else "-"
+            executor = job.execution_host or "-"
             command = " ".join(job.command)
             lines.append(
                 f"{job.id:<36} {pid:<8} {job.status.value:<12} "
-                f"{exit_code:<8} {inicio:<20} {command}"
+                f"{exit_code:<8} {inicio:<20} {executor:<{executor_width}} {command}"
             )
 
         return "\n".join(lines)

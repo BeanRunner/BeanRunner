@@ -71,6 +71,7 @@ class Job:
     request_id: str | None = None
     # Working directory belongs to the submitted command, not the daemon process.
     cwd: str | None = None
+    execution_host: str | None = None
 
     @property
     def is_terminal(self) -> bool:
@@ -104,6 +105,7 @@ class Job:
             "cancel_requested": self.cancel_requested,
             "request_id": self.request_id,
             "cwd": self.cwd,
+            "execution_host": self.execution_host,
         }
         if include_output:
             data["stdout"] = self.stdout
@@ -142,6 +144,7 @@ class Job:
         cancel_requested = data.get("cancel_requested", False)
         request_id = data.get("request_id")
         cwd = data.get("cwd")
+        execution_host = data.get("execution_host")
         if error_message is not None and not isinstance(error_message, str):
             raise ValueError("error_message debe ser texto o null")
         if not isinstance(cancel_requested, bool):
@@ -150,6 +153,8 @@ class Job:
             raise ValueError("request_id debe ser texto o null")
         if cwd is not None and not isinstance(cwd, str):
             raise ValueError("cwd debe ser texto o null")
+        if execution_host is not None and not isinstance(execution_host, str):
+            raise ValueError("execution_host debe ser texto o null")
 
         created_at = _parse_datetime(data.get("created_at"), "created_at")
         started_at = _parse_datetime(
@@ -177,4 +182,5 @@ class Job:
             cancel_requested=cancel_requested,
             request_id=request_id,
             cwd=cwd,
+            execution_host=execution_host,
         )
