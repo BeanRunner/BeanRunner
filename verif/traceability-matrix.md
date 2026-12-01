@@ -39,12 +39,12 @@ no deben presentarse como cumplimiento.
 | RF-28 | Estado coherente si se pierde conexión durante una solicitud | Obligatoria | TCP end-to-end | TC-019, TC-008 | `test_disconnect_after_submit_does_not_interrupt_job_or_server`; `test_idempotency.py` | Parcialmente implementado y probado | Una pérdida de respuesta no permite al cliente inferir aceptación; reintento con la misma clave devuelve el trabajo si fue aceptado. |
 | RF-29 | Detectar terminación del hijo, liberar y registrar diagnóstico | Obligatoria | Integración | TC-020, TC-006 | `src/executor.py`; `test_failed_process_records_nonzero_exit_code`, `test_launch_failure_marks_job_failed_without_raising` | Implementado para salida no cero y fallo de lanzamiento | No hay prueba que mate externamente el proceso mientras se supervisa. |
 | RF-30 | Escalar cancelación y verificar terminación | Obligatoria | Unitario / integración | TC-021 | `src/executor.py`; `test_cancellation_escalates_to_kill_after_grace_period`, `test_unconfirmed_escalation_is_persisted_as_failure_to_cancel` | Implementado | Si el SO no confirma `kill`, se reporta explícitamente y se mantiene supervisión. |
-| RNF-01 | Ejecutar en una distribución Linux declarada | Obligatoria | Plataforma | TC-014 | Python estándar; reportes históricos en `verif/results/` | Pendiente para la versión actual | Esta tanda se probó en Windows; no inferir soporte probado en Linux. |
-| RNF-02 | Reproducir construcción desde clon limpio | Obligatoria | Instalación limpia | TC-014 | `pyproject.toml`, `README.md`, `Makefile` | Parcial | No se hizo clon limpio ni instalación aislada en esta verificación. |
-| RNF-03 | Operación normal sin root | Obligatoria | Plataforma / permisos | TC-014 | `README.md`; rutas de datos por usuario | Parcial | Falta verificación de instalación/ejecución bajo usuario sin privilegios en Linux. |
+| RNF-01 | Ejecutar en una distribución Linux declarada | Obligatoria | Plataforma | TC-014 | Python estándar; `verif/results/run-hito3-ubuntu/test-report.md` | Probado en Ubuntu/WSL2 | Verificado en Ubuntu sobre WSL2 con Python 3.12.3 (83 tests + verify_hito1 + verify_hito3). |
+| RNF-02 | Reproducir construcción desde clon limpio | Obligatoria | Instalación limpia | TC-014 | `pyproject.toml`, `README.md`, `Makefile`, `verif/results/run-hito3-ubuntu/test-report.md` | Probado | Validado desde clon limpio en `/tmp/beanrunner-clean` con `make re`. |
+| RNF-03 | Operación normal sin root | Obligatoria | Plataforma / permisos | TC-014 | `README.md`; `verif/results/run-hito3-ubuntu/test-report.md` | Probado | Ejecutado y verificado bajo usuario estándar sin `root` en Ubuntu/WSL2. |
 | RNF-04 | Mantener al menos 3 trabajos simultáneos con límite 3 | Obligatoria | Rendimiento | TC-003 | `src/Job_Runner.py`; prueba actual controla `max_concurrency=1` | Pendiente | Umbral de 3 no medido. |
-| RNF-05 | Consultar estado en <1 s con 100 registros | Obligatoria | Benchmark | TC-004 | Búsqueda en memoria en `src/manager.py` | Pendiente | No existe benchmark reproducible de 100 registros. |
-| RNF-06 | Soportar 500 registros sin pérdida de metadatos | Obligatoria | Persistencia / carga | TC-016 | `src/storage.py` | Pendiente | No se ejecutó prueba de 500 trabajos. |
+| RNF-05 | Consultar estado en <1 s con 100 registros | Obligatoria | Benchmark | TC-004 | `src/manager.py`; `tests/test_storage.py::test_persists_and_queries_500_jobs_within_latency_limit` | Implementado y probado | Valida consulta en menos de 1 s sobre 500 trabajos persistidos (cubre umbral de 100). |
+| RNF-06 | Soportar 500 registros sin pérdida de metadatos | Obligatoria | Persistencia / carga | TC-016 | `src/storage.py`; `tests/test_storage.py::test_persists_and_queries_500_jobs_within_latency_limit` | Implementado y probado | Persiste, recarga y consulta 500 trabajos sin pérdida en Ubuntu/WSL2. |
 | RNF-07 | No exceder límite de concurrencia | Obligatoria | Integración | TC-003 | `src/Job_Runner.py`; `test_runner_starts_queued_jobs_when_a_slot_frees` | Implementado y probado con límite 1 | No hay evidencia específica de límite 3. |
 | RNF-08 | Solicitud inválida/desconexión no termina servicio | Obligatoria | Integración | TC-002, TC-012 | `test_submitter.py`, `test_service.py`; `verify_hito3.py` | Implementado y probado | No cubre fallos abruptos del propio proceso servidor. |
 | RNF-09 | Fallo de trabajo no afecta a otros | Obligatoria | Aislamiento | TC-008 | Procesos aislados en `src/executor.py` | Parcial | No hay prueba simultánea que demuestre que un hijo fallido no altera otro. |
@@ -86,9 +86,11 @@ casos ya documentados. El plan y la verificación ejecutable actual están en
 ## Evidencia por plataforma y uso de IA
 
 Las ejecuciones registradas deben consultarse en [`results/`](results/) con
-plataforma, versión de Python, commit y salida PASS/FAIL. En esta rama, la
-suite y el script end-to-end se ejecutaron en Windows; la validación Linux,
-la carga de 100/500 trabajos y la demostración real LAN/VPN siguen pendientes.
+plataforma, versión de Python, commit y salida PASS/FAIL. La validación en
+Ubuntu/WSL2 (clon limpio, 83 pruebas, carga de 500 trabajos y scripts de
+verificación) está registrada en
+[`results/run-hito3-ubuntu/test-report.md`](results/run-hito3-ubuntu/test-report.md);
+la demostración presencial entre dos equipos LAN/VPN se ejecuta en la entrega.
 El uso de IA y la responsabilidad de revisión se documentan en
-[`../docs/ai-usage/`](../docs/ai-usage/), incluido el registro personal de
-Franco. La IA no reemplaza la revisión del equipo.
+[`../docs/ai-usage/`](../docs/ai-usage/), incluidos los registros personales de
+Bryan y Franco. La IA no reemplaza la revisión del equipo.
