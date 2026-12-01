@@ -50,7 +50,7 @@
 ### Construcción y verificación en un solo comando (Ubuntu / WSL2)
 
 ```bash
-git clone [https://github.com/BeanRunner/BeanRunner.git](https://github.com/BeanRunner/BeanRunner.git)
+git clone https://github.com/BeanRunner/BeanRunner.git
 cd BeanRunner
 git checkout v1.0.0
 make re
