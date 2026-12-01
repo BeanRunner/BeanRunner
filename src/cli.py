@@ -1,6 +1,7 @@
 """Command-line interface exposed as the globally installed `bean` command."""
 
 import json
+import math
 import os
 import shlex
 import sys
@@ -10,15 +11,20 @@ from pathlib import Path
 from typing import Any, TextIO
 from uuid import uuid4
 
-from .service import ServiceClient, ServiceError, default_data_dir
+from .service import PROTOCOL_VERSION, ServiceClient, ServiceError, default_data_dir
 
 
 COMMANDS = (
     "help",
+    "ping",
+    "health",
+    "submit",
+    "run",
     "jobs",
     "list",
     "status",
     "output",
+    "metrics",
     "cancel",
     "events",
     "stop",
@@ -29,48 +35,65 @@ COMMANDS = (
 )
 STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELED")
 GLOBAL_OPTIONS = ("--json", "--quiet", "--no-color")
+VALUE_OPTIONS = ("--host", "--port", "--timeout")
 HELP = """Uso:
   bean [opciones] <comando> [argumentos...]
   bean [opciones] --interactive
 
 Comandos:
   <programa> [args...]  Envia un programa como trabajo.
+  submit <programa> [...] Envía explícitamente un programa como trabajo.
   run <programa> [...]  Ejecuta aunque el nombre coincida con un comando bean.
+  ping                  Verifica conectividad con el servicio local o remoto.
+  health                Resume salud del servicio y trabajos activos.
   jobs [estado]         Lista trabajos; estado es opcional.
   status <job-id>       Consulta metadatos de un trabajo.
   output <job-id>       Muestra stdout y stderr guardados.
+  metrics <job-id>      Muestra recursos medidos y métricas no soportadas.
   cancel <job-id>       Solicita cancelar un trabajo.
   events [limite]       Muestra eventos recientes (por defecto 50).
   doctor                Diagnostica configuración, almacenamiento y servicio.
-  stop                  Detiene el servicio local.
+  stop                  Detiene el servicio.
   help [comando]        Muestra ayuda general o de un comando.
 
-Opciones globales para comandos de una sola ejecución:
-  --json                Emite resultados estructurados como JSON (antes del comando).
+Opciones globales (colocar antes del comando):
+  --host <ip|host>      Dirección del servicio (por defecto BEANRUNNER_HOST o 127.0.0.1).
+  --port <puerto>       Puerto TCP del servicio (por defecto BEANRUNNER_PORT o 43827).
+  --timeout <segundos>  Tiempo máximo de espera de red en segundos.
+  --json                Emite resultados estructurados como JSON.
   --quiet               Suprime mensajes exitosos; los errores siguen visibles.
-  --no-color            Desactiva colores (opciones antes del comando).
+  --no-color            Desactiva colores.
   --interactive         Abre la consola interactiva.
 
-El servicio se inicia automáticamente y solo escucha en 127.0.0.1.
-Ejemplo: bean --json jobs
+En modo local (127.0.0.1 / localhost), el servicio se inicia automáticamente.
+En modo remoto (LAN/VPN), el cliente se conecta al servicio ya activo.
+Ejemplos:
+  bean --json jobs
+  bean --host 192.168.1.50 --port 43827 ping
+  bean --host 192.168.1.50 jobs
+Para exigir autenticación, configura BEANRUNNER_AUTH_TOKEN en ambos equipos.
 
 En modo interactivo también están disponibles `history`, `exit` y `quit`.
 """
 
 COMMAND_HELP = {
+    "ping": "Uso: bean [--host <ip>] [--port <puerto>] ping\nVerifica que el servicio local o remoto esté accesible.",
+    "health": "Uso: bean [--host <ip>] [--port <puerto>] health\nResume salud del servicio y trabajos activos.",
     "jobs": "Uso: bean jobs [estado]\nEstados: "
     + ", ".join(STATUSES)
     + "\nEjemplo: bean jobs RUNNING",
     "list": "Uso: bean list [estado]\nEs alias de `bean jobs [estado]`.",
     "status": "Uso: bean status <job-id>\nMuestra estado, PID, timestamps y código de salida.",
     "output": "Uso: bean output <job-id>\nMuestra por separado la salida stdout y stderr guardada.",
+    "metrics": "Uso: bean metrics <job-id>\nMuestra recursos medidos y métricas no soportadas.",
     "cancel": "Uso: bean cancel <job-id>\nCancela un trabajo en cola o solicita terminar el proceso activo.",
     "events": "Uso: bean events [limite]\nMuestra hasta 500 eventos recientes; por defecto, 50.",
-    "stop": "Uso: bean stop\nDetiene el servicio local sin borrar el historial.",
+    "stop": "Uso: bean stop\nDetiene el servicio sin borrar el historial.",
     "doctor": "Uso: bean doctor\nRevisa Python, la carpeta de datos y la conexión al servicio.",
+    "submit": "Uso: bean [--host <ip>] submit <programa> [argumentos...]\nEnvía un programa o comando como trabajo al servicio local o remoto.",
     "run": "Uso: bean run <programa> [argumentos...]\nEvita que un nombre reservado se interprete como comando bean.",
     "help": "Uso: bean help [comando]\nMuestra la ayuda general o la ayuda de un comando.",
-    "--interactive": "Uso: bean --interactive\nInicia el modo interactivo con historial y autocompletado cuando están disponibles.",
+    "--interactive": "Uso: bean [--host <ip>] [--port <puerto>] --interactive\nInicia el modo interactivo con historial y autocompletado cuando están disponibles.",
 }
 
 
@@ -79,7 +102,7 @@ def main(
     *,
     output_stream: TextIO | None = None,
     error_stream: TextIO | None = None,
-    client_factory: Callable[[], ServiceClient] = ServiceClient,
+    client_factory: Callable[..., ServiceClient] = ServiceClient,
 ) -> int:
     return _run_command(
         argv,
@@ -89,24 +112,103 @@ def main(
     )
 
 
+def _parse_global_options(
+    arguments: list[str],
+) -> tuple[dict[str, Any], str | None]:
+    options: dict[str, Any] = {
+        "json_output": False,
+        "quiet": False,
+        "no_color": "NO_COLOR" in os.environ,
+        "host": None,
+        "port": None,
+        "timeout": None,
+    }
+    while arguments:
+        token = arguments[0]
+        if token in GLOBAL_OPTIONS:
+            arguments.pop(0)
+            options["json_output"] = options["json_output"] or token == "--json"
+            options["quiet"] = options["quiet"] or token == "--quiet"
+            options["no_color"] = options["no_color"] or token == "--no-color"
+            continue
+
+        matched_option = None
+        inline_value: str | None = None
+        for option_name in VALUE_OPTIONS:
+            if token == option_name:
+                matched_option = option_name
+                break
+            if token.startswith(f"{option_name}="):
+                matched_option = option_name
+                inline_value = token.split("=", 1)[1]
+                break
+
+        if matched_option is None:
+            break
+
+        arguments.pop(0)
+        if inline_value is not None:
+            raw_value = inline_value
+        else:
+            if not arguments:
+                return options, f"Falta el valor para {matched_option}."
+            raw_value = arguments.pop(0)
+
+        if matched_option == "--host":
+            if not raw_value.strip():
+                return options, "--host requiere una dirección o nombre de equipo válido."
+            options["host"] = raw_value.strip()
+        elif matched_option == "--port":
+            try:
+                port_value = int(raw_value)
+            except ValueError:
+                return options, "--port debe ser un número entero entre 1 y 65535."
+            if not 1 <= port_value <= 65535:
+                return options, "--port debe estar entre 1 y 65535."
+            options["port"] = port_value
+        elif matched_option == "--timeout":
+            try:
+                timeout_value = float(raw_value)
+            except ValueError:
+                return options, "--timeout debe ser un número positivo."
+            if not math.isfinite(timeout_value) or timeout_value <= 0:
+                return options, "--timeout debe ser un número finito mayor a 0."
+            options["timeout"] = timeout_value
+    return options, None
+
+
+def _build_client(
+    client_factory: Callable[..., ServiceClient],
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    timeout: float | None = None,
+) -> ServiceClient:
+    if host is None and port is None and timeout is None:
+        return client_factory()
+    return client_factory(host=host, port=port, timeout=timeout)
+
+
 def _run_command(
     argv: Sequence[str] | None = None,
     *,
     output_stream: TextIO | None = None,
     error_stream: TextIO | None = None,
-    client_factory: Callable[[], ServiceClient] = ServiceClient,
+    client_factory: Callable[..., ServiceClient] = ServiceClient,
 ) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     output = output_stream or sys.stdout
     error_output = error_stream or sys.stderr
-    json_output = False
-    quiet = False
-    no_color = "NO_COLOR" in os.environ
-    while arguments and arguments[0] in GLOBAL_OPTIONS:
-        option = arguments.pop(0)
-        json_output = json_output or option == "--json"
-        quiet = quiet or option == "--quiet"
-        no_color = no_color or option == "--no-color"
+    options, parse_error = _parse_global_options(arguments)
+    if parse_error is not None:
+        return _usage(parse_error, error_output)
+
+    json_output: bool = options["json_output"]
+    quiet: bool = options["quiet"]
+    no_color: bool = options["no_color"]
+    host: str | None = options["host"]
+    port: int | None = options["port"]
+    timeout: float | None = options["timeout"]
 
     if not arguments:
         _write(HELP, output)
@@ -115,7 +217,25 @@ def _run_command(
         _write(HELP, output)
         return 0
     if arguments[0] in {"--interactive", "interactive"}:
-        return _interactive()
+        def interactive_factory(**overrides: Any) -> ServiceClient:
+            return _build_client(
+                client_factory,
+                host=overrides["host"]
+                if overrides.get("host") is not None
+                else host,
+                port=overrides["port"]
+                if overrides.get("port") is not None
+                else port,
+                timeout=overrides["timeout"]
+                if overrides.get("timeout") is not None
+                else timeout,
+            )
+
+        return _interactive(
+            output_stream=output,
+            error_stream=error_output,
+            client_factory=interactive_factory,
+        )
     if arguments[0] == "help":
         if len(arguments) > 2:
             return _usage("bean help [comando]", error_output)
@@ -138,7 +258,38 @@ def _run_command(
 
     action = arguments[0].lower()
     try:
-        client = client_factory()
+        client = _build_client(
+            client_factory,
+            host=host,
+            port=port,
+            timeout=timeout,
+        )
+        if action == "ping":
+            if len(arguments) != 1:
+                return _usage("bean ping", error_output)
+            client.request("ping")
+            mode = "remoto" if getattr(client, "is_remote", False) else "local"
+            data = {
+                "ok": True,
+                "mode": mode,
+                "host": client.host,
+                "port": client.port,
+            }
+            _success(
+                data
+                if json_output
+                else f"Servicio {mode} disponible en {client.host}:{client.port}",
+                output,
+                quiet,
+                json_output,
+            )
+            return 0
+        if action == "health":
+            if len(arguments) != 1:
+                return _usage("bean health", error_output)
+            response = client.request("health")
+            _success(response, output, quiet, json_output)
+            return 0
         if action in {"jobs", "list"}:
             if len(arguments) > 2:
                 return _usage("bean jobs [estado]", error_output)
@@ -170,8 +321,38 @@ def _run_command(
                 return _usage("bean output <job-id>", error_output)
             response = client.request("output", job_id=arguments[1])
             data = {"stdout": response["stdout"], "stderr": response["stderr"]}
-            human = f"STDOUT:\n{data['stdout']}STDERR:\n{data['stderr']}"
+            stdout_text = data["stdout"]
+            if stdout_text and not stdout_text.endswith("\n"):
+                stdout_text += "\n"
+            human = f"STDOUT:\n{stdout_text}STDERR:\n{data['stderr']}"
             _success(data if json_output else human, output, quiet, json_output)
+            return 0
+        if action == "metrics":
+            if len(arguments) != 2:
+                return _usage("bean metrics <job-id>", error_output)
+            response = client.request("metrics", job_id=arguments[1])
+            data = {
+                "job_id": response["job_id"],
+                "metrics": response["metrics"],
+                "unsupported_metrics": response["unsupported_metrics"],
+            }
+            if json_output:
+                _success(data, output, quiet, json_output)
+            else:
+                lines = [f"Métricas del trabajo {data['job_id']}:"]
+                if data["metrics"]:
+                    lines.extend(
+                        f"  {name}: {value}"
+                        for name, value in data["metrics"].items()
+                    )
+                else:
+                    lines.append("  Aún no hay métricas disponibles.")
+                if data["unsupported_metrics"]:
+                    lines.append("  No disponibles:")
+                    lines.extend(
+                        f"    {name}" for name in data["unsupported_metrics"]
+                    )
+                _success("\n".join(lines), output, quiet, json_output)
             return 0
         if action == "cancel":
             if len(arguments) != 2:
@@ -222,16 +403,17 @@ def _run_command(
             _success(data, output, quiet, json_output)
             return 0
 
-        if action == "run":
+        if action in {"run", "submit"}:
             if len(arguments) < 2:
-                return _usage("bean run <programa> [argumentos...]", error_output)
+                return _usage(f"bean {action} <programa> [argumentos...]", error_output)
             command = arguments[1:]
         else:
             command = arguments
+        is_remote = getattr(client, "is_remote", False)
         response = client.request(
             "submit",
             command=command,
-            cwd=os.getcwd(),
+            cwd=None if is_remote else os.getcwd(),
             request_id=str(uuid4()),
         )
         job = response["job"]
@@ -272,6 +454,7 @@ def _success(
 
 def _doctor(client: ServiceClient) -> tuple[dict[str, Any], bool]:
     data_dir = client.data_dir
+    is_remote = getattr(client, "is_remote", False)
     checks: list[dict[str, str]] = []
     healthy = True
     checks.append(
@@ -297,26 +480,41 @@ def _doctor(client: ServiceClient) -> tuple[dict[str, Any], bool]:
         )
         healthy = False
 
+    mode_label = "remoto" if is_remote else "local"
     checks.append(
         {
             "check": "service_config",
             "status": "ok",
-            "details": f"{client.host}:{client.port}",
+            "details": f"{client.host}:{client.port} ({mode_label})",
         }
     )
     try:
-        client._exchange({"operation": "ping"})
+        client._exchange({"version": PROTOCOL_VERSION, "operation": "ping"})
     except (OSError, ServiceError) as error:
+        if is_remote:
+            checks.append(
+                {
+                    "check": "service",
+                    "status": "unreachable",
+                    "details": f"No se pudo conectar con el servicio remoto ({error}).",
+                }
+            )
+            healthy = False
+        else:
+            checks.append(
+                {
+                    "check": "service",
+                    "status": "stopped",
+                    "details": f"No responde; bean lo iniciará al enviar una operación ({error}).",
+                }
+            )
+    else:
         checks.append(
             {
                 "check": "service",
-                "status": "stopped",
-                "details": f"No responde; bean lo iniciará al enviar una operación ({error}).",
+                "status": "ok",
+                "details": f"Servicio {mode_label} disponible.",
             }
-        )
-    else:
-        checks.append(
-            {"check": "service", "status": "ok", "details": "Servicio local disponible."}
         )
     return {"healthy": healthy, "checks": checks}, healthy
 
@@ -325,7 +523,7 @@ def _interactive(
     input_stream: TextIO | None = None,
     output_stream: TextIO | None = None,
     error_stream: TextIO | None = None,
-    client_factory: Callable[[], ServiceClient] = ServiceClient,
+    client_factory: Callable[..., ServiceClient] = ServiceClient,
 ) -> int:
     input_stream = input_stream or sys.stdin
     output_stream = output_stream or sys.stdout

@@ -1,5 +1,6 @@
 """Coordina el envío, la ejecución y la consulta de trabajos locales."""
 
+import socket
 import threading
 from collections import deque
 from pathlib import Path
@@ -40,7 +41,11 @@ class JobRunner:
         # Almacenamiento compartido: submitter crea trabajos y manager los consulta.
         self.store = JobStore(data_dir) if data_dir is not None else None
         self.event_log = EventLog(data_dir) if data_dir is not None else None
+        self._event_log_repaired = (
+            self.event_log.recover() if self.event_log is not None else False
+        )
         self.jobs: dict[str, Job] = self.store.load() if self.store else {}
+        self.recovery_summary: dict[str, object] = {}
         # La cola guarda IDs, no copias de Job; el orden es FIFO.
         self.queue: deque[str] = deque()
         # Límite de procesos hijos que pueden ejecutarse simultáneamente.
@@ -267,6 +272,7 @@ class JobRunner:
             self._start_queued_jobs()
 
     def _on_job_started(self, job: Job) -> None:
+        job.execution_host = socket.gethostname()
         self._persist(job, "job_started", {"pid": job.pid})
 
     def _persist(
@@ -289,10 +295,38 @@ class JobRunner:
             self.event_log.record(event, job.id if job else None, details)
 
     def _recover_incomplete_jobs(self) -> None:
+        load_report = (
+            self.store.last_load_report
+            if self.store is not None
+            else {
+                "loaded_jobs": len(self.jobs),
+                "removed_temp_files": [],
+                "discarded_incomplete_jobs": [],
+            }
+        )
+        removed_temp_files = list(load_report.get("removed_temp_files", []))
+        discarded_incomplete_jobs = list(
+            load_report.get("discarded_incomplete_jobs", [])
+        )
+        if removed_temp_files or discarded_incomplete_jobs or self._event_log_repaired:
+            self._record(
+                "storage_recovered",
+                None,
+                {
+                    "removed_temp_files": removed_temp_files,
+                    "discarded_incomplete_jobs": discarded_incomplete_jobs,
+                    "event_log_repaired": self._event_log_repaired,
+                },
+            )
+
+        terminal_preserved = [
+            job.id for job in self.jobs.values() if job.is_terminal
+        ]
         queued_jobs = sorted(
             (job for job in self.jobs.values() if job.status == JobStatus.QUEUED),
             key=lambda job: (job.created_at, job.id),
         )
+        interrupted_ids: list[str] = []
         for job in self.jobs.values():
             if job.status != JobStatus.RUNNING:
                 continue
@@ -303,13 +337,26 @@ class JobRunner:
                 "a ejecutar automáticamente."
             )
             job.transition_to(JobStatus.FAILED)
+            interrupted_ids.append(job.id)
             self._persist(
                 job,
                 "job_interrupted",
                 {"previous_status": previous_status},
             )
 
+        requeued_ids: list[str] = []
         for job in queued_jobs:
             self.queue.append(job.id)
+            requeued_ids.append(job.id)
             self._persist(job, "job_requeued", {"previous_status": "QUEUED"})
+
+        self.recovery_summary = {
+            "loaded_jobs": len(self.jobs),
+            "terminal_preserved": terminal_preserved,
+            "interrupted_jobs": interrupted_ids,
+            "requeued_jobs": requeued_ids,
+            "removed_temp_files": removed_temp_files,
+            "discarded_incomplete_jobs": discarded_incomplete_jobs,
+            "event_log_repaired": self._event_log_repaired,
+        }
         self._start_queued_jobs()

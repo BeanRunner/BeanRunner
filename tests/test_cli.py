@@ -70,6 +70,41 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), client.response["jobs"])
         self.assertEqual(errors.getvalue(), "")
 
+    def test_health_command_returns_service_summary(self) -> None:
+        response = {
+            "status": "healthy",
+            "uptime_seconds": 2.5,
+            "jobs": {"running": 1, "queued": 2, "total": 5},
+            "recent_error_count": 0,
+            "ok": True,
+        }
+        client = FakeClient(response)
+
+        result, output, errors = self.run_cli(["--json", "health"], client)
+
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output.getvalue()), response)
+        self.assertEqual(client.requests, [("health", {})])
+        self.assertEqual(errors.getvalue(), "")
+
+    def test_metrics_command_displays_supported_and_unsupported_values(self) -> None:
+        response = {
+            "job_id": "job-1",
+            "metrics": {"duration_seconds": 1.5, "peak_memory_bytes": 2048},
+            "unsupported_metrics": ["disk_io_bytes"],
+            "ok": True,
+        }
+        client = FakeClient(response)
+
+        result, output, errors = self.run_cli(["metrics", "job-1"], client)
+
+        self.assertEqual(result, 0)
+        self.assertIn("duration_seconds: 1.5", output.getvalue())
+        self.assertIn("peak_memory_bytes: 2048", output.getvalue())
+        self.assertIn("disk_io_bytes", output.getvalue())
+        self.assertEqual(client.requests, [("metrics", {"job_id": "job-1"})])
+        self.assertEqual(errors.getvalue(), "")
+
     def test_global_flags_do_not_remove_program_arguments(self) -> None:
         client = FakeClient({"job": {"id": "job-1", "status": "QUEUED"}})
         result, output, _ = self.run_cli(
@@ -180,6 +215,124 @@ class CliTests(unittest.TestCase):
         self.assertEqual(readline.completer("RUN", 1), None)
         readline.line_buffer = "he"
         self.assertEqual(readline.completer("he", 0), "help")
+
+    def test_remote_options_invoke_ping_command(self) -> None:
+        captured = {}
+
+        def factory(*, host=None, port=None, timeout=None):
+            client = FakeClient({"ok": True})
+            client.host = host
+            client.port = port
+            client.is_remote = True
+            captured["args"] = (host, port, timeout)
+            captured["client"] = client
+            return client
+
+        output = io.StringIO()
+        errors = io.StringIO()
+        result = cli.main(
+            ["--host", "192.168.1.50", "--port=44000", "--timeout", "5", "ping"],
+            output_stream=output,
+            error_stream=errors,
+            client_factory=factory,
+        )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(captured["args"], ("192.168.1.50", 44000, 5.0))
+        self.assertEqual(captured["client"].requests, [("ping", {})])
+        self.assertIn("Servicio remoto disponible en 192.168.1.50:44000", output.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+
+    def test_interactive_factory_accepts_remote_command_overrides(self) -> None:
+        created = []
+
+        def factory(**kwargs):
+            client = FakeClient({"ok": True})
+            created.append(kwargs)
+            return client
+
+        def inspect_factory(*, client_factory, **_kwargs):
+            client_factory(host="10.8.0.2", port=44000, timeout=4.0)
+            return 0
+
+        with patch("src.cli._interactive", side_effect=inspect_factory):
+            result = cli.main(
+                ["--host", "192.168.1.50", "--interactive"],
+                output_stream=io.StringIO(),
+                error_stream=io.StringIO(),
+                client_factory=factory,
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            created,
+            [{"host": "10.8.0.2", "port": 44000, "timeout": 4.0}],
+        )
+
+    def test_non_finite_timeout_is_rejected(self) -> None:
+        for value in ("nan", "inf", "-inf"):
+            result, output, errors = self.run_cli(
+                ["--timeout", value, "ping"],
+                FakeClient(),
+            )
+            self.assertEqual(result, 2)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("número finito", errors.getvalue())
+
+    def test_remote_submit_omits_local_cwd(self) -> None:
+        client = FakeClient({"job": {"id": "job-r1", "status": "QUEUED"}})
+        client.host = "192.168.1.50"
+        client.port = 43827
+        client.is_remote = True
+
+        output = io.StringIO()
+        errors = io.StringIO()
+        result = cli.main(
+            ["--host", "192.168.1.50", "echo", "hola"],
+            output_stream=output,
+            error_stream=errors,
+            client_factory=lambda **kwargs: client,
+        )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(client.requests[0][0], "submit")
+        self.assertIsNone(client.requests[0][1]["cwd"])
+        self.assertEqual(client.requests[0][1]["command"], ["echo", "hola"])
+
+    def test_invalid_remote_options_return_usage_error(self) -> None:
+        for args in (
+            ["--host"],
+            ["--port", "abc", "ping"],
+            ["--port", "70000", "ping"],
+            ["--timeout", "0", "ping"],
+        ):
+            output = io.StringIO()
+            errors = io.StringIO()
+            result = cli.main(
+                args,
+                output_stream=output,
+                error_stream=errors,
+                client_factory=lambda **kwargs: self.fail("should not connect"),
+            )
+            self.assertEqual(result, 2)
+            self.assertNotEqual(errors.getvalue(), "")
+
+    def test_doctor_marks_unreachable_remote_service_as_unhealthy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            client = FakeClient(
+                error=OSError("connection refused"),
+                data_dir=Path(temporary_directory),
+            )
+            client.host = "192.168.1.50"
+            client.is_remote = True
+            result, output, errors = self.run_cli(["--json", "doctor"], client)
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(result, 1)
+        self.assertFalse(report["healthy"])
+        checks = {check["check"]: check["status"] for check in report["checks"]}
+        self.assertEqual(checks["service"], "unreachable")
+        self.assertEqual(errors.getvalue(), "")
 
 
 if __name__ == "__main__":

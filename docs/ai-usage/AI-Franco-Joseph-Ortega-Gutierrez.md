@@ -47,7 +47,9 @@ verificaciones funcionales, como se documenta en el
 
 Antes de presentar el proyecto, debo revisar el código que explicaré,
 comprender el recorrido de una solicitud y poder describir las limitaciones
-actuales, como la falta de persistencia y de operación remota.
+actuales. Entre ellas están la ausencia de autenticación/cifrado, los umbrales
+de rendimiento pendientes y la falta de verificación reciente en Linux y en una
+red real LAN/VPN.
 
 ## Aprendizaje
 
@@ -56,3 +58,31 @@ que una función esté terminada. Es necesario ejecutar pruebas, revisar el
 resultado en el entorno objetivo y ser claro sobre lo que todavía falta.
 También aprendí a usar la CLI con comandos compatibles con el sistema
 operativo donde se ejecuta BeanRunner.
+
+## Registro de asistencia con IA — 2026-11-26
+
+En esta sesión utilicé un asistente de IA para implementar, probar y
+documentar los issues asignados #70, #53, #71, #55, #66, #62 y #63. El trabajo
+incluyó consolidación de stdout/stderr con migración compatible; allowlist
+IPv4/IPv6 y resumen de salud; muestreo y consulta de métricas; resiliencia a la
+desconexión TCP; plan/casos/script PASS/FAIL; registros de cambios e incidentes;
+matriz de trazabilidad y rechazo de versiones incompatibles del protocolo.
+
+La IA también ayudó a localizar una prueba obsoleta que asumía IDs UUID de 36
+caracteres, mientras que la implementación genera IDs de 8 caracteres
+hexadecimales derivados de UUID v4. Se alineó la prueba y el caso documental
+con el comportamiento implementado. Esto no cambia el requisito de unicidad.
+
+En Windows con Python 3.14.3 se ejecutaron
+`python -m unittest discover -s tests -v` (63 pruebas aprobadas),
+`verify_hito1.py` (4/4) y
+`verify_hito3.py` (4/4). También se compiló el código con `compileall` y se
+comprobó que la matriz contiene exactamente los 64 identificadores RF/RNF del
+documento de requisitos. No se registró como completada una demostración Linux
+o en LAN/VPN real, ni se afirma que los umbrales de 100/500 trabajos estén
+medidos. Los estados de cobertura y excepciones están en la
+[matriz de trazabilidad](../../verif/traceability-matrix.md).
+
+Este registro describe el apoyo automatizado, no certifica una revisión
+humana. Antes de presentar o fusionar, debo revisar los cambios, comprender las
+decisiones y confirmar con el equipo las limitaciones anotadas.

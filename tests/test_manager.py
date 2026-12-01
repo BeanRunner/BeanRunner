@@ -1,5 +1,6 @@
 import unittest
 import threading
+from datetime import datetime, timedelta, timezone
 
 from src.executor import JobExecutor
 from src.models import Job, JobStatus
@@ -27,6 +28,34 @@ class JobManagerTests(unittest.TestCase):
         queued_jobs = self.manager.list_jobs(status_filter = JobStatus.QUEUED)
         self.assertEqual(len(queued_jobs), 1)
         self.assertEqual(queued_jobs[0].id, "1")
+
+    def test_list_jobs_orders_oldest_to_newest(self) -> None:
+        now = datetime.now(timezone.utc)
+        newer = Job(id="newer", command=["newer"], created_at=now)
+        older = Job(
+            id="older",
+            command=["older"],
+            created_at=now - timedelta(seconds=1),
+        )
+        self.jobs[newer.id] = newer
+        self.jobs[older.id] = older
+
+        self.assertEqual(
+            [job.id for job in self.manager.list_jobs()],
+            ["older", "newer"],
+        )
+
+    def test_format_table_shows_execution_host(self) -> None:
+        job = Job(
+            id="job-1",
+            command=["python", "task.py"],
+            execution_host="PC-ALAN",
+        )
+
+        table = self.manager.format_table([job])
+
+        self.assertIn("EJECUTOR", table)
+        self.assertIn("PC-ALAN", table)
 
     def test_cancel_queued_job(self) -> None:
         job = Job(id = "test-id", command = ["sleep", "5"], status = JobStatus.QUEUED)
