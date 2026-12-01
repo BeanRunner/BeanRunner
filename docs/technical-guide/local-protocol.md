@@ -62,6 +62,11 @@ directorio, se devuelve el trabajo ya registrado; reutilizarlo con otro
 contenido se rechaza. Los envíos independientes usan claves distintas y crean
 trabajos separados.
 
+Al finalizar un trabajo, el registro de eventos incluye el comando, el
+directorio, el ID de solicitud y las métricas disponibles (duración, tiempo
+de CPU y memoria pico). El ciclo operativo del daemon se guarda en el único
+archivo `daemon.log`.
+
 ## Acceso remoto protegido por VPN
 
 Sin `BEANRUNNER_AUTH_TOKEN`, el protocolo no autentica solicitudes. La lista

@@ -7,6 +7,7 @@ import time
 import unittest
 
 from src.Job_Runner import JobRunner, QueueCapacityError
+from src.events import EventLog
 from src.executor import JobExecutor
 from src.models import Job, JobStatus
 from src.storage import JobStore
@@ -117,6 +118,30 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(job.status, JobStatus.FAILED)
         self.assertIsNotNone(job.error_message)
         self.assertIsNotNone(job.finished_at)
+
+    def test_finished_event_includes_command_and_resource_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            runner = JobRunner(data_dir=temporary_directory)
+            job = runner.submit_job(
+                [sys.executable, "-c", "print('resource-log')"],
+                request_id="resource-log-key",
+                cwd=temporary_directory,
+            )
+
+            status = self.wait_for_completion(runner, job.id)
+            runner.executor.wait_for_jobs([job.id])
+
+            self.assertEqual(status, JobStatus.SUCCEEDED)
+            finished = next(
+                event
+                for event in EventLog(temporary_directory).recent()
+                if event["event"] == "job_finished"
+                and event["job_id"] == job.id
+            )
+            self.assertEqual(finished["details"]["request_id"], "resource-log-key")
+            self.assertEqual(finished["details"]["command"], job.command)
+            self.assertIn("duration_seconds", finished["details"]["metrics"])
+            runner.shutdown()
 
     def test_running_job_can_be_canceled_and_reaped(self) -> None:
         runner = JobRunner()

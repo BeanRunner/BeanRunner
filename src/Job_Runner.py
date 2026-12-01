@@ -1,5 +1,6 @@
 """Coordina el envío, la ejecución y la consulta de trabajos locales."""
 
+import logging
 import socket
 import threading
 from collections import deque
@@ -14,6 +15,7 @@ from .submitter import JobSubmitter, RawCommand
 
 
 DEFAULT_MAX_QUEUE_SIZE = 5
+logger = logging.getLogger("JobRunner")
 
 
 class QueueCapacityError(ValueError):
@@ -250,7 +252,18 @@ class JobRunner:
                 self._on_job_started,
             )
             if not started:
-                self._persist(job, "job_failed", {"error": job.error_message})
+                details = {
+                    "error": job.error_message,
+                    "command": list(job.command),
+                    "cwd": job.cwd,
+                    "request_id": job.request_id,
+                }
+                self._persist(job, "job_failed", details)
+                logger.info(
+                    "Trabajo falló al iniciar | Job ID: %s | Comando: %s",
+                    job.id,
+                    " ".join(job.command),
+                )
 
     def _on_job_finished(self, _job: Job) -> None:
         """Reanuda la cola cuando el ejecutor termina de supervisar un trabajo."""
@@ -260,6 +273,7 @@ class JobRunner:
                 if _job.status == JobStatus.CANCELED
                 else "job_finished"
             )
+            metrics = dict(_job.metrics)
             self._persist(
                 _job,
                 event,
@@ -267,7 +281,24 @@ class JobRunner:
                     "status": _job.status.value,
                     "exit_code": _job.exit_code,
                     "error": _job.error_message,
+                    "command": list(_job.command),
+                    "cwd": _job.cwd,
+                    "request_id": _job.request_id,
+                    "metrics": metrics,
+                    "unsupported_metrics": list(_job.unsupported_metrics),
                 },
+            )
+            duration = metrics.get("duration_seconds")
+            cpu_time = metrics.get("cpu_time_seconds")
+            peak_memory = metrics.get("peak_memory_bytes")
+            logger.info(
+                "Trabajo terminado | Job ID: %s | Estado: %s | "
+                "Duración: %s s | CPU: %s s | Memoria pico: %s bytes",
+                _job.id,
+                _job.status.value,
+                f"{duration:.3f}" if isinstance(duration, (int, float)) else "N/D",
+                f"{cpu_time:.3f}" if isinstance(cpu_time, (int, float)) else "N/D",
+                str(peak_memory) if isinstance(peak_memory, (int, float)) else "N/D",
             )
             self._start_queued_jobs()
 
