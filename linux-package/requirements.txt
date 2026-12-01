@@ -1,0 +1,5 @@
+altgraph==0.17.4
+packaging==25.0
+pyinstaller==6.17.0
+pyinstaller-hooks-contrib==2025.10
+setuptools==84.2.1

@@ -211,8 +211,11 @@ class ServiceClient:
         log_path = self.data_dir / "daemon.log"
         command = [
             sys.executable,
-            "-m",
-            "src.server",
+            *(
+                ["--_beanrunner-server"]
+                if getattr(sys, "frozen", False)
+                else ["-m", "src.server"]
+            ),
             "--data-dir",
             str(self.data_dir),
             "--host",

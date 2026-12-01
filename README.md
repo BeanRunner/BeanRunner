@@ -17,13 +17,20 @@ loopback. También puede conectarse a un servicio remoto sobre una VPN privada
 con autenticación opcional mediante token; los detalles están en la guía del
 [protocolo local](docs/technical-guide/local-protocol.md).
 
+Para una prueba sencilla entre dos equipos Ubuntu, consulta la
+[guía rápida](docs/user-guide/prueba-rapida-linux.md).
+
 ## Requisitos
 
-- Python 3.10 o posterior.
+- Para ejecutar desde el código fuente: Python 3.10 o posterior.
 - Sistema objetivo del equipo: Linux (Ubuntu 22.04/24.04 o WSL2).
-- La aplicación usa la biblioteca estándar; instalar el comando `bean` requiere
-  `pip` y setuptools.
+- La aplicación usa la biblioteca estándar; instalar desde código fuente
+  requiere `pip` y setuptools.
 - `make` es opcional.
+
+Para instalar el paquete autónomo de Linux sin Python, sigue la
+[guía rápida](docs/user-guide/prueba-rapida-linux.md). Las instrucciones para
+construirlo están en la [guía de empaquetado](docs/technical-guide/linux-packaging.md).
 
 ## Instalación en Ubuntu o WSL2
 
