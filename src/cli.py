@@ -414,7 +414,7 @@ def _run_command(
             "submit",
             command=command,
             cwd=None if is_remote else os.getcwd(),
-            request_id=str(uuid4()),
+            request_id=str(uuid4())[:8],
         )
         job = response["job"]
         _success(
