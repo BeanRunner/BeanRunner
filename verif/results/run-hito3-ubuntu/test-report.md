@@ -13,7 +13,7 @@
 ## Comandos ejecutados
 
 ```bash
-git clone [https://github.com/BeanRunner/BeanRunner.git](https://github.com/BeanRunner/BeanRunner.git) /tmp/beanrunner-clean
+git clone https://github.com/BeanRunner/BeanRunner.git /tmp/beanrunner-clean
 cd /tmp/beanrunner-clean
 make re
 ```
