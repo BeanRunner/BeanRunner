@@ -242,6 +242,14 @@ class JobStoreTests(unittest.TestCase):
                 self.assertFalse(running_metadata["cancel_requested"])
                 self.assertEqual(queued_metadata["status"], "QUEUED")
 
+                canceled, message = runner.cancel_job(queued.id)
+                self.assertTrue(canceled, message)
+                queued_metadata = json.loads(
+                    queued_metadata_path.read_text(encoding="utf-8")
+                )
+                self.assertEqual(queued_metadata["status"], "CANCELED")
+                self.assertIsNotNone(queued_metadata["finished_at"])
+
                 canceled, message = runner.cancel_job(running.id)
                 self.assertTrue(canceled, message)
                 runner.executor.wait_for_jobs([running.id])
@@ -252,14 +260,6 @@ class JobStoreTests(unittest.TestCase):
                 self.assertEqual(running_metadata["status"], "CANCELED")
                 self.assertTrue(running_metadata["cancel_requested"])
                 self.assertIsNotNone(running_metadata["finished_at"])
-
-                canceled, message = runner.cancel_job(queued.id)
-                self.assertTrue(canceled, message)
-                queued_metadata = json.loads(
-                    queued_metadata_path.read_text(encoding="utf-8")
-                )
-                self.assertEqual(queued_metadata["status"], "CANCELED")
-                self.assertIsNotNone(queued_metadata["finished_at"])
             finally:
                 runner.shutdown()
 
